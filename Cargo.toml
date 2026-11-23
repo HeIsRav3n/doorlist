@@ -1,0 +1,35 @@
+[package]
+name = "doorlist_template"
+version = "0.1.0"
+authors = ["RAV3N"]
+edition = "2024"
+
+[dependencies]
+tari_template_lib = { version = "=0.41.0" }
+minicbor = { version = "2.2", default-features = false, features = ["alloc", "derive"] }
+
+[dev-dependencies]
+tari_template_test_tooling = "=0.54.0"
+
+[profile.release]
+opt-level = 's'
+lto = true
+codegen-units = 1
+panic = 'abort'
+strip = true
+
+[profile.dev.package.wasmer]
+opt-level = 2
+[profile.dev.package.wasmer-compiler]
+opt-level = 2
+[profile.dev.package.wasmer-compiler-cranelift]
+opt-level = 2
+[profile.dev.package.cranelift-codegen]
+opt-level = 2
+[profile.dev.package.cranelift-frontend]
+opt-level = 2
+[profile.dev.package.cranelift-entity]
+opt-level = 2
+
+[lib]
+crate-type = ["cdylib"]
