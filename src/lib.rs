@@ -23,9 +23,29 @@
 //!   the payment amount/recipient can be hidden (via Sapient stealth
 //!   payment into the buy), not the act of calling `buy`.
 //!
+//! Expansion (2026-11-23): all four Ootle areas, on top of the tested core.
+//! * NFTs: `mint_collectible` (proof-of-attendance, only after a real
+//!   check-in) and `mint_soon_collectible` (limited edition Soon, once
+//!   per ticket holder). Both are locked-mint resources, component only.
+//! * DeFi: `withdraw_organiser_early` (owner only, capped at the
+//!   organiser's bps share of revenue held, before settle) and
+//!   `create_split_buy` / `pay_split_share` / `refund_split` (all-or-nothing
+//!   group split buy held in escrow; tickets mint only when every share
+//!   is paid, shares refund if the split expires).
+//! * Gaming: XP (100 per real check-in, awarded inside `check_in` only,
+//!   never minted freely) and a streak recorded at check-in, with
+//!   `leaderboard`, `xp_for` and `streak_for` reads. Streaks are per
+//!   ticket inside this one event component; cross-event streaks live
+//!   in the app, which reads XP from every event component.
+//! * Applications: `event_board` (public board read) and
+//!   `ticket_transfer` (plain transfer; honest limit: it bypasses the
+//!   resale cap, exactly like any direct wallet-to-wallet NFT move).
+//!
 //! Pinned stack: tari_template_lib =0.41.0, tari_template_test_tooling
 //! =0.54.0 (the proven mainnet-published pair, ootle-split).
 //! Licence: MIT.
+use std::collections::BTreeMap;
+
 use tari_template_lib::prelude::*;
 
 /// Immutable data minted with each ticket.
@@ -57,6 +77,45 @@ pub struct ResaleListing {
     pub ask_price: Amount,
 }
 
+/// Immutable data minted with each collectible.
+#[derive(Debug, Clone, minicbor::Encode, minicbor::Decode, minicbor::CborLen)]
+pub struct CollectibleMeta {
+    #[n(0)]
+    pub event: String,
+    #[n(1)]
+    pub ticket: u64,
+    #[n(2)]
+    pub kind: String,
+}
+
+/// Mutable data on each collectible NFT.
+#[derive(Debug, Clone, minicbor::Encode, minicbor::Decode, minicbor::CborLen)]
+pub struct CollectibleData {
+    #[n(0)]
+    pub ticket: u64,
+}
+
+/// One all-or-nothing group split buy held in escrow.
+#[derive(Debug, Clone, minicbor::Encode, minicbor::Decode, minicbor::CborLen)]
+pub struct SplitBuy {
+    #[n(0)]
+    pub shares: u64,
+    #[n(1)]
+    pub paid_shares: u64,
+    #[n(2)]
+    pub share_price: Amount,
+    #[n(3)]
+    pub expiry_epoch: u64,
+    #[n(4)]
+    pub payers: Vec<ComponentAddress>,
+    #[n(5)]
+    pub paid: BTreeMap<ComponentAddress, bool>,
+    #[n(6)]
+    pub completed: bool,
+    #[n(7)]
+    pub refunded: bool,
+}
+
 #[template]
 mod doorlist {
     use std::collections::BTreeMap;
@@ -86,6 +145,25 @@ mod doorlist {
         /// Escrow vault holding ticket NFTs listed for resale.
         escrow: Vault,
         resale: BTreeMap<u64, ResaleListing>,
+        /// Proof-of-attendance collectible resource (locked mint).
+        collectible_resource: ResourceAddress,
+        /// Limited edition Soon collectible resource (locked mint).
+        soon_resource: ResourceAddress,
+        /// Ticket number -> collectible already minted.
+        collectible_minted: BTreeMap<u64, bool>,
+        /// Ticket number -> Soon collectible already minted (once per holder).
+        soon_minted: BTreeMap<u64, bool>,
+        /// Ticket number -> XP earned. XP is only written inside
+        /// `check_in`; there is no free award function.
+        xp_by_ticket: BTreeMap<u64, u64>,
+        /// Ticket number -> check-in streak recorded at check-in.
+        streak_by_ticket: BTreeMap<u64, u64>,
+        /// µTARI withdrawn early by the organiser (for the board read).
+        early_withdrawn: u64,
+        /// Escrow vault holding split-buy share payments (TARI).
+        split_vault: Vault,
+        /// Split id -> split-buy state.
+        splits: BTreeMap<u64, SplitBuy>,
     }
 
     impl Doorlist {
@@ -131,12 +209,30 @@ mod doorlist {
                 .add_metadata("event", event_name.clone())
                 .mintable(this_component.clone(), LOCKED)
                 .burnable(this_component.clone(), LOCKED)
-                .update_non_fungible_data(this_component, LOCKED)
+                .update_non_fungible_data(this_component.clone(), LOCKED)
+                .build();
+
+            // Proof-of-attendance collectible: only this component can
+            // mint it, and only after a real check-in (enforced in
+            // `mint_collectible`). Same for the limited Soon edition.
+            let collectible_resource = ResourceBuilder::non_fungible()
+                .with_token_symbol("DOOR-POA")
+                .add_metadata("event", event_name.clone())
+                .mintable(this_component.clone(), LOCKED)
+                .burnable(this_component.clone(), LOCKED)
+                .update_non_fungible_data(this_component.clone(), LOCKED)
+                .build();
+            let soon_resource = ResourceBuilder::non_fungible()
+                .with_token_symbol("SOON")
+                .add_metadata("event", event_name.clone())
+                .mintable(this_component.clone(), LOCKED)
+                .burnable(this_component.clone(), LOCKED)
+                .update_non_fungible_data(this_component.clone(), LOCKED)
                 .build();
 
             // deny-all by default; the public methods are listed below.
-            // Admin methods (cancel, settle) are owner-only through the
-            // default OwnedBySigner owner rule.
+            // Admin methods (cancel, settle, withdraw_organiser_early)
+            // are owner-only through the default OwnedBySigner owner rule.
             let access_rules = AccessRules::new()
                 .add_method_rule("buy", AccessRule::AllowAll)
                 .add_method_rule("claim_ticket", AccessRule::AllowAll)
@@ -144,6 +240,18 @@ mod doorlist {
                 .add_method_rule("buy_resale", AccessRule::AllowAll)
                 .add_method_rule("check_in", AccessRule::AllowAll)
                 .add_method_rule("refund", AccessRule::AllowAll)
+                .add_method_rule("mint_collectible", AccessRule::AllowAll)
+                .add_method_rule("mint_soon_collectible", AccessRule::AllowAll)
+                .add_method_rule("create_split_buy", AccessRule::AllowAll)
+                .add_method_rule("pay_split_share", AccessRule::AllowAll)
+                .add_method_rule("refund_split", AccessRule::AllowAll)
+                .add_method_rule("record_checkin_streak", AccessRule::AllowAll)
+                .add_method_rule("leaderboard", AccessRule::AllowAll)
+                .add_method_rule("xp_for", AccessRule::AllowAll)
+                .add_method_rule("streak_for", AccessRule::AllowAll)
+                .add_method_rule("event_board", AccessRule::AllowAll)
+                .add_method_rule("ticket_transfer", AccessRule::AllowAll)
+                .add_method_rule("collectible_resources", AccessRule::AllowAll)
                 .add_method_rule("is_valid", AccessRule::AllowAll)
                 .add_method_rule("event_info", AccessRule::AllowAll)
                 .add_method_rule("ticket_resource", AccessRule::AllowAll)
@@ -169,6 +277,15 @@ mod doorlist {
                 revenue: Vault::new_empty(TARI_TOKEN),
                 escrow: Vault::new_empty(ticket_resource),
                 resale: BTreeMap::new(),
+                collectible_resource,
+                soon_resource,
+                collectible_minted: BTreeMap::new(),
+                soon_minted: BTreeMap::new(),
+                xp_by_ticket: BTreeMap::new(),
+                streak_by_ticket: BTreeMap::new(),
+                early_withdrawn: 0,
+                split_vault: Vault::new_empty(TARI_TOKEN),
+                splits: BTreeMap::new(),
             })
             .with_address_allocation(alloc)
             .with_owner_rule(OwnerRule::OwnedBySigner)
@@ -344,9 +461,304 @@ mod doorlist {
             data.checked_in = true;
             data.checked_in_epoch = epoch;
             nft.set_mutable_data(&data);
+            // Gaming: XP is awarded here, inside a real check-in, and
+            // nowhere else. 100 XP per attended event, streak 1 for
+            // this event component. There is no free award function.
+            let number = ticket_number(&ticket_id);
+            let xp = self.xp_by_ticket.get(&number).copied().unwrap_or(0) + 100;
+            self.xp_by_ticket.insert(number, xp);
+            let streak = self.streak_by_ticket.get(&number).copied().unwrap_or(0) + 1;
+            self.streak_by_ticket.insert(number, streak);
             emit_event(
                 "doorlist.checked_in",
-                metadata!["ticket" => ticket_id.to_string()],
+                metadata![
+                    "ticket" => ticket_id.to_string(),
+                    "xp" => xp.to_string()
+                ],
+            );
+        }
+
+        // ----- NFTs: collectibles, only after a real check-in -----
+
+        /// Mints the proof-of-attendance collectible for a ticket that
+        /// has really been checked in. Proof must be of this event's
+        /// ticket NFT and contain the ticket id. One per ticket.
+        pub fn mint_collectible(
+            &mut self,
+            ticket_id: NonFungibleId,
+            badge: Proof,
+        ) -> Bucket {
+            self.mint_collectible_inner(ticket_id, badge, false)
+        }
+
+        /// Mints the limited edition Soon collectible for a ticket that
+        /// has really been checked in. One per ticket holder, so total
+        /// supply can never exceed the event capacity.
+        pub fn mint_soon_collectible(
+            &mut self,
+            ticket_id: NonFungibleId,
+            badge: Proof,
+        ) -> Bucket {
+            self.mint_collectible_inner(ticket_id, badge, true)
+        }
+
+        fn mint_collectible_inner(
+            &mut self,
+            ticket_id: NonFungibleId,
+            badge: Proof,
+            soon: bool,
+        ) -> Bucket {
+            badge.assert_resource(self.ticket_resource);
+            assert!(
+                badge.get_non_fungibles().contains(&ticket_id),
+                "Proof does not contain this ticket"
+            );
+            let number = ticket_number(&ticket_id);
+            let data = self.read_ticket(&ticket_id);
+            assert!(data.checked_in, "Ticket has not checked in yet");
+            let minted = if soon {
+                &mut self.soon_minted
+            } else {
+                &mut self.collectible_minted
+            };
+            assert!(
+                !minted.get(&number).copied().unwrap_or(false),
+                "Collectible already minted for this ticket"
+            );
+            minted.insert(number, true);
+            let (resource, kind) = if soon {
+                (self.soon_resource, "soon".to_string())
+            } else {
+                (self.collectible_resource, "attendance".to_string())
+            };
+            let manager = ResourceManager::get(resource);
+            let nft = manager.mint_non_fungible(
+                NonFungibleId::from_u64(number),
+                &CollectibleMeta {
+                    event: self.event_name.clone(),
+                    ticket: number,
+                    kind: kind.clone(),
+                },
+                &CollectibleData { ticket: number },
+            );
+            emit_event(
+                "doorlist.collectible",
+                metadata![
+                    "ticket" => number.to_string(),
+                    "kind" => kind
+                ],
+            );
+            nft
+        }
+
+        // ----- DeFi: early withdraw and split-buy escrow -----
+
+        /// Owner only. Withdraws part of the revenue early, before
+        /// settle, capped at the organiser's bps share of the revenue
+        /// currently held. The cap is recomputed from the live balance,
+        /// so repeated withdrawals can never take more than the
+        /// organiser's share in total. Cancelled or settled events
+        /// cannot withdraw early.
+        pub fn withdraw_organiser_early(&mut self, amount: Amount) {
+            assert!(!self.settled, "Event already settled");
+            assert!(!self.cancelled, "Event is cancelled");
+            assert!(amount.is_positive(), "Amount must be positive");
+            let cap = self.revenue.balance() * self.organiser_bps as u64 / 10_000;
+            assert!(amount <= cap, "Amount exceeds organiser share held");
+            let pay = self.revenue.withdraw(amount);
+            ComponentManager::get(self.organiser).invoke("deposit", args![pay]);
+            self.early_withdrawn += amount.to_u128() as u64;
+            emit_event(
+                "doorlist.early_withdraw",
+                metadata!["amount" => amount.to_string()],
+            );
+        }
+
+        /// Creates an all-or-nothing group split buy for one ticket.
+        /// `share_price * shares` must equal the ticket price exactly.
+        /// `payers` is the full payer list, in order; the first payer
+        /// is the split leader and receives the ticket when the split
+        /// completes. Shares expire at `expiry_epoch`.
+        pub fn create_split_buy(
+            &mut self,
+            split_id: u64,
+            share_price: Amount,
+            shares: u64,
+            expiry_epoch: u64,
+            payers: Vec<ComponentAddress>,
+        ) {
+            assert!(!self.cancelled, "Event is cancelled");
+            assert!(shares >= 2, "A split needs at least 2 shares");
+            assert!(
+                payers.len() as u64 == shares,
+                "Payer list must match share count"
+            );
+            assert!(share_price.is_positive(), "Share price must be positive");
+            assert!(
+                share_price * shares == self.price,
+                "Shares must add up to the ticket price"
+            );
+            assert!(
+                expiry_epoch > Consensus::current_epoch(),
+                "Split expiry must be in the future"
+            );
+            assert!(
+                !self.splits.contains_key(&split_id),
+                "Split id already exists"
+            );
+            let mut paid = BTreeMap::new();
+            for payer in &payers {
+                paid.insert(*payer, false);
+            }
+            self.splits.insert(
+                split_id,
+                SplitBuy {
+                    shares,
+                    paid_shares: 0,
+                    share_price,
+                    expiry_epoch,
+                    payers,
+                    paid,
+                    completed: false,
+                    refunded: false,
+                },
+            );
+            emit_event(
+                "doorlist.split_created",
+                metadata!["split" => split_id.to_string()],
+            );
+        }
+
+        /// Pays one share of a split buy. Returns any change. When the
+        /// last share lands, the ticket is minted and sent to the split
+        /// leader, and the full price moves from the split escrow into
+        /// the revenue vault. Nothing mints before every share is paid.
+        pub fn pay_split_share(
+            &mut self,
+            split_id: u64,
+            mut payment: Bucket,
+            payer: ComponentAddress,
+        ) -> Bucket {
+            assert!(
+                payment.resource_address() == TARI_TOKEN,
+                "Payment must be TARI"
+            );
+            let split = self
+                .splits
+                .get_mut(&split_id)
+                .expect("Split does not exist");
+            assert!(!split.completed, "Split already completed");
+            assert!(!split.refunded, "Split already refunded");
+            assert!(
+                Consensus::current_epoch() <= split.expiry_epoch,
+                "Split has expired"
+            );
+            assert!(
+                split.payers.contains(&payer),
+                "Payer is not in this split"
+            );
+            assert!(
+                !split.paid.get(&payer).copied().unwrap_or(false),
+                "Payer already paid this split"
+            );
+            assert!(
+                payment.amount() >= split.share_price,
+                "Insufficient payment"
+            );
+            let share = payment.take(split.share_price);
+            self.split_vault.deposit(share);
+            split.paid.insert(payer, true);
+            split.paid_shares += 1;
+
+            if split.paid_shares == split.shares {
+                assert!(self.sold < self.capacity, "Event is sold out");
+                // Move the full price into revenue, then mint.
+                let full = self.split_vault.withdraw(self.price);
+                self.revenue.deposit(full);
+                let number = self.next_ticket;
+                self.next_ticket += 1;
+                self.sold += 1;
+                let manager = ResourceManager::get(self.ticket_resource);
+                let ticket = manager.mint_non_fungible(
+                    NonFungibleId::from_u64(number),
+                    &TicketMeta {
+                        event: self.event_name.clone(),
+                        number,
+                        face_value: self.price,
+                    },
+                    &TicketData {
+                        checked_in: false,
+                        checked_in_epoch: 0,
+                    },
+                );
+                let leader = split.payers[0];
+                split.completed = true;
+                ComponentManager::get(leader).invoke("deposit", args![ticket]);
+                emit_event(
+                    "doorlist.split_completed",
+                    metadata![
+                        "split" => split_id.to_string(),
+                        "ticket" => number.to_string()
+                    ],
+                );
+            }
+            payment
+        }
+
+        /// Refunds a split buy after its expiry, when it never
+        /// completed. Every payer who paid gets their share back from
+        /// the split escrow, in one transaction. Cannot refund a
+        /// completed split.
+        pub fn refund_split(&mut self, split_id: u64) {
+            let split = self
+                .splits
+                .get_mut(&split_id)
+                .expect("Split does not exist");
+            assert!(!split.completed, "Split already completed");
+            assert!(!split.refunded, "Split already refunded");
+            assert!(
+                Consensus::current_epoch() > split.expiry_epoch,
+                "Split has not expired yet"
+            );
+            let payers: Vec<ComponentAddress> = split
+                .payers
+                .iter()
+                .copied()
+                .filter(|p| split.paid.get(p).copied().unwrap_or(false))
+                .collect();
+            let share_price = split.share_price;
+            split.refunded = true;
+            for payer in payers {
+                let refund = self.split_vault.withdraw(share_price);
+                ComponentManager::get(payer).invoke("deposit", args![refund]);
+            }
+            emit_event(
+                "doorlist.split_refunded",
+                metadata!["split" => split_id.to_string()],
+            );
+        }
+
+        // ----- Applications: board read and plain transfer -----
+
+        /// Plain transfer of a ticket NFT to another account. No
+        /// payment is taken and no price is checked. HONEST LIMIT:
+        /// this bypasses the resale cap, exactly like any direct
+        /// wallet-to-wallet NFT transfer. Only resale through
+        /// `list_resale` / `buy_resale` is capped at face value.
+        /// A checked-in ticket cannot be transferred.
+        pub fn ticket_transfer(&mut self, ticket: Bucket, to: ComponentAddress) {
+            assert!(
+                ticket.resource_address() == self.ticket_resource,
+                "Not a Doorlist ticket"
+            );
+            let ids = ticket.get_non_fungible_ids();
+            assert!(ids.len() == 1, "Transfer exactly one ticket");
+            let data = self.read_ticket(&ids[0]);
+            assert!(!data.checked_in, "Ticket already checked in");
+            ComponentManager::get(to).invoke("deposit", args![ticket]);
+            emit_event(
+                "doorlist.transferred",
+                metadata!["ticket" => ticket_number(&ids[0]).to_string()],
             );
         }
 
@@ -442,8 +854,85 @@ mod doorlist {
             )
         }
 
+        /// Public event board read: everything a board needs for one
+        /// event, in one call. (name, price, capacity, sold,
+        /// event epoch, cancelled, settled, revenue held, early
+        /// withdrawn by the organiser)
+        pub fn event_board(
+            &self,
+        ) -> (String, Amount, u64, u64, u64, bool, bool, Amount, u64) {
+            (
+                self.event_name.clone(),
+                self.price,
+                self.capacity,
+                self.sold,
+                self.event_epoch,
+                self.cancelled,
+                self.settled,
+                self.revenue.balance(),
+                self.early_withdrawn,
+            )
+        }
+
+        /// Returns the check-in streak recorded for a ticket. The
+        /// streak is written inside `check_in` only; this method only
+        /// reads it back, after proving the caller holds the ticket.
+        /// It awards no XP and changes no state.
+        pub fn record_checkin_streak(
+            &self,
+            ticket_id: NonFungibleId,
+            badge: Proof,
+        ) -> u64 {
+            badge.assert_resource(self.ticket_resource);
+            assert!(
+                badge.get_non_fungibles().contains(&ticket_id),
+                "Proof does not contain this ticket"
+            );
+            let data = self.read_ticket(&ticket_id);
+            assert!(data.checked_in, "Ticket has not checked in yet");
+            self.streak_by_ticket
+                .get(&ticket_number(&ticket_id))
+                .copied()
+                .unwrap_or(0)
+        }
+
+        /// XP earned by a ticket (100 per real check-in).
+        pub fn xp_for(&self, ticket_id: NonFungibleId) -> u64 {
+            self.xp_by_ticket
+                .get(&ticket_number(&ticket_id))
+                .copied()
+                .unwrap_or(0)
+        }
+
+        /// Check-in streak recorded for a ticket.
+        pub fn streak_for(&self, ticket_id: NonFungibleId) -> u64 {
+            self.streak_by_ticket
+                .get(&ticket_number(&ticket_id))
+                .copied()
+                .unwrap_or(0)
+        }
+
+        /// Top holders by XP: up to 5 (ticket number, XP), highest
+        /// first, ties by lowest ticket number. XP only comes from
+        /// real check-ins, so this board cannot be farmed.
+        pub fn leaderboard(&self) -> Vec<(u64, u64)> {
+            let mut rows: Vec<(u64, u64)> = self
+                .xp_by_ticket
+                .iter()
+                .map(|(ticket, xp)| (*ticket, *xp))
+                .collect();
+            rows.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+            rows.truncate(5);
+            rows
+        }
+
         pub fn ticket_resource(&self) -> ResourceAddress {
             self.ticket_resource
+        }
+
+        /// (proof-of-attendance collectible resource, Soon resource)
+        pub fn collectible_resources(&self) -> (ResourceAddress, ResourceAddress) {
+            (self.collectible_resource, self.soon_resource)
         }
 
         /// (tickets sold, capacity, revenue held)

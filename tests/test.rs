@@ -460,6 +460,323 @@ fn resale_at_face_value_pays_seller_and_moves_ticket() {
     assert!(valid, "resold ticket must be valid");
 }
 
+/// Mints a collectible (attendance, or Soon when `soon`) for `buyer`'s
+/// ticket and deposits it back into the buyer's account.
+fn mint_collectible(e: &mut Event, buyer: &Who, number: u64, soon: bool) {
+    let resource = ticket_resource(e, buyer);
+    let method = if soon {
+        "mint_soon_collectible"
+    } else {
+        "mint_collectible"
+    };
+    e.test.execute_expect_success(
+        e.test
+            .transaction()
+            .create_proof(buyer.account, resource)
+            .put_last_instruction_output_on_workspace("proof")
+            .with_authorized_proof("proof", |b| {
+                b.call_method(e.event, method, args![ticket_id(number), Workspace("proof")])
+            })
+            .put_last_instruction_output_on_workspace("nft")
+            .call_method(buyer.account, "deposit", args![Workspace("nft")])
+            .drop_all_proofs_in_workspace()
+            .build_and_seal(&buyer.key),
+        vec![buyer.proof.clone()],
+    );
+}
+
+/// Runs `mint_collectible` expecting failure, for the pre-check-in case.
+fn mint_collectible_fails(
+    e: &mut Event,
+    buyer: &Who,
+    number: u64,
+    soon: bool,
+    expected: &str,
+) {
+    let resource = ticket_resource(e, buyer);
+    let method = if soon {
+        "mint_soon_collectible"
+    } else {
+        "mint_collectible"
+    };
+    let reason = e.test.execute_expect_failure(
+        e.test
+            .transaction()
+            .create_proof(buyer.account, resource)
+            .put_last_instruction_output_on_workspace("proof")
+            .with_authorized_proof("proof", |b| {
+                b.call_method(e.event, method, args![ticket_id(number), Workspace("proof")])
+            })
+            .drop_all_proofs_in_workspace()
+            .build_and_seal(&buyer.key),
+        vec![buyer.proof.clone()],
+    );
+    assert_reject_reason(reason, expected);
+}
+
+#[test]
+fn collectible_mints_only_after_real_check_in_and_only_once() {
+    let mut e = event_fixture();
+    let buyer = who(&mut e.test);
+    buy(&mut e, &buyer, PRICE);
+    // Before check-in: no collectible, attendance or Soon.
+    mint_collectible_fails(&mut e, &buyer, 1, false, "not checked in");
+    // Check in, then mint the attendance collectible.
+    check_in(&mut e, &buyer, 1);
+    mint_collectible(&mut e, &buyer, 1, false);
+    // Second mint for the same ticket must fail.
+    mint_collectible_fails(&mut e, &buyer, 1, false, "already minted");
+}
+
+#[test]
+fn soon_collectible_is_once_per_ticket_holder() {
+    let mut e = event_fixture();
+    let buyer = who(&mut e.test);
+    buy(&mut e, &buyer, PRICE);
+    check_in(&mut e, &buyer, 1);
+    mint_collectible(&mut e, &buyer, 1, true);
+    mint_collectible_fails(&mut e, &buyer, 1, true, "already minted");
+}
+
+#[test]
+fn withdraw_organiser_early_is_capped_at_organiser_share() {
+    let mut e = event_fixture();
+    let first = who(&mut e.test);
+    let second = who(&mut e.test);
+    buy(&mut e, &first, PRICE);
+    buy(&mut e, &second, PRICE);
+    // Revenue 200, organiser share 80% => cap 160.
+    let org_before = balance(&e, &e.creator);
+    e.test.execute_expect_success(
+        e.test
+            .transaction()
+            .call_method(
+                e.event,
+                "withdraw_organiser_early",
+                args![Amount::from(50u64)],
+            )
+            .build_and_seal(&e.creator.key),
+        vec![e.creator.proof.clone()],
+    );
+    assert_eq!(balance(&e, &e.creator), org_before + Amount::from(50u64));
+    // A non-owner cannot withdraw early at all.
+    let reason = e.test.execute_expect_failure(
+        e.test
+            .transaction()
+            .call_method(
+                e.event,
+                "withdraw_organiser_early",
+                args![Amount::from(10u64)],
+            )
+            .build_and_seal(&first.key),
+        vec![first.proof.clone()],
+    );
+    assert_reject_reason(reason, "Access Denied");
+    // Revenue is now 150, cap is 120: withdrawing 200 must fail.
+    let reason = e.test.execute_expect_failure(
+        e.test
+            .transaction()
+            .call_method(
+                e.event,
+                "withdraw_organiser_early",
+                args![Amount::from(200u64)],
+            )
+            .build_and_seal(&e.creator.key),
+        vec![e.creator.proof.clone()],
+    );
+    assert_reject_reason(reason, "exceeds organiser share");
+}
+
+fn create_split(e: &mut Event, creator: &Who, split_id: u64, payers: Vec<ComponentAddress>) {
+    e.test.execute_expect_success(
+        e.test
+            .transaction()
+            .call_method(
+                e.event,
+                "create_split_buy",
+                args![split_id, Amount::from(50u64), 2u64, 200u64, payers],
+            )
+            .build_and_seal(&creator.key),
+        vec![creator.proof.clone()],
+    );
+}
+
+fn pay_share(e: &mut Event, payer: &Who, split_id: u64) {
+    e.test.execute_expect_success(
+        e.test
+            .transaction()
+            .call_method(
+                payer.account,
+                "withdraw",
+                args![TARI_TOKEN, Amount::from(50u64)],
+            )
+            .put_last_instruction_output_on_workspace("pay")
+            .call_method(
+                e.event,
+                "pay_split_share",
+                args![split_id, Workspace("pay"), payer.account],
+            )
+            .put_last_instruction_output_on_workspace("change")
+            .call_method(payer.account, "deposit", args![Workspace("change")])
+            .build_and_seal(&payer.key),
+        vec![payer.proof.clone()],
+    );
+}
+
+#[test]
+fn split_buy_mints_only_when_every_share_is_paid() {
+    let mut e = event_fixture();
+    let leader = who(&mut e.test);
+    let friend = who(&mut e.test);
+    create_split(
+        &mut e,
+        &leader,
+        1,
+        vec![leader.account, friend.account],
+    );
+    // One share paid: no ticket yet.
+    pay_share(&mut e, &leader, 1);
+    let (sold, _, _): (u64, u64, Amount) = e
+        .test
+        .call_method(e.event, "stats", args![], vec![leader.proof.clone()]);
+    assert_eq!(sold, 0, "split must not mint before every share is paid");
+    // Second share: ticket mints to the split leader.
+    pay_share(&mut e, &friend, 1);
+    let (sold, _, revenue): (u64, u64, Amount) = e
+        .test
+        .call_method(e.event, "stats", args![], vec![leader.proof.clone()]);
+    assert_eq!((sold, revenue), (1, Amount::from(PRICE)));
+    let valid: bool = e.test.call_method(
+        e.event,
+        "is_valid",
+        args![ticket_id(1)],
+        vec![leader.proof.clone()],
+    );
+    assert!(valid, "split ticket must be live for the leader");
+}
+
+#[test]
+fn split_buy_refunds_all_shares_after_expiry() {
+    let mut e = event_fixture();
+    let leader = who(&mut e.test);
+    let friend = who(&mut e.test);
+    create_split(
+        &mut e,
+        &leader,
+        7,
+        vec![leader.account, friend.account],
+    );
+    pay_share(&mut e, &leader, 7);
+    let before = balance(&e, &leader);
+    // Move past the split expiry (200) and refund.
+    set_epoch(&mut e.test, 201);
+    e.test.execute_expect_success(
+        e.test
+            .transaction()
+            .call_method(e.event, "refund_split", args![7u64])
+            .build_and_seal(&leader.key),
+        vec![leader.proof.clone()],
+    );
+    assert_eq!(balance(&e, &leader), before + Amount::from(50u64));
+    let (sold, _, _): (u64, u64, Amount) = e
+        .test
+        .call_method(e.event, "stats", args![], vec![leader.proof.clone()]);
+    assert_eq!(sold, 0, "expired split must mint nothing");
+}
+
+#[test]
+fn check_in_awards_xp_and_leaderboard_ranks_holders() {
+    let mut e = event_fixture();
+    let first = who(&mut e.test);
+    let second = who(&mut e.test);
+    buy(&mut e, &first, PRICE);
+    buy(&mut e, &second, PRICE);
+    check_in(&mut e, &first, 1);
+    check_in(&mut e, &second, 2);
+    let xp1: u64 = e.test.call_method(
+        e.event,
+        "xp_for",
+        args![ticket_id(1)],
+        vec![first.proof.clone()],
+    );
+    assert_eq!(xp1, 100, "one real check-in must award 100 XP");
+    let streak1: u64 = e.test.call_method(
+        e.event,
+        "streak_for",
+        args![ticket_id(1)],
+        vec![first.proof.clone()],
+    );
+    assert_eq!(streak1, 1, "one real check-in must record a streak of 1");
+    // The badge-proved streak read-back must succeed for a checked-in
+    // ticket (it awards nothing, it only reads back the recorded streak).
+    let resource = ticket_resource(&mut e, &first);
+    e.test.execute_expect_success(
+        e.test
+            .transaction()
+            .create_proof(first.account, resource)
+            .put_last_instruction_output_on_workspace("proof")
+            .with_authorized_proof("proof", |b| {
+                b.call_method(
+                    e.event,
+                    "record_checkin_streak",
+                    args![ticket_id(1), Workspace("proof")],
+                )
+            })
+            .drop_all_proofs_in_workspace()
+            .build_and_seal(&first.key),
+        vec![first.proof.clone()],
+    );
+    // Leaderboard: both holders on 100 XP, ticket order breaks ties.
+    let board: Vec<(u64, u64)> = e.test.call_method(
+        e.event,
+        "leaderboard",
+        args![],
+        vec![first.proof.clone()],
+    );
+    assert_eq!(board, vec![(1u64, 100u64), (2u64, 100u64)]);
+}
+
+#[test]
+fn event_board_reads_the_event_and_transfer_moves_the_ticket() {
+    let mut e = event_fixture();
+    let buyer = who(&mut e.test);
+    let stranger = who(&mut e.test);
+    buy(&mut e, &buyer, PRICE);
+    // Board read: name, price, capacity, sold, event epoch, not
+    // cancelled, not settled, revenue held, early withdrawn 0.
+    let board: (String, Amount, u64, u64, u64, bool, bool, Amount, u64) = e
+        .test
+        .call_method(e.event, "event_board", args![], vec![buyer.proof.clone()]);
+    assert_eq!(board.0, "Neon Rooftop");
+    assert_eq!(board.1, Amount::from(PRICE));
+    assert_eq!((board.2, board.3), (CAPACITY, 1));
+    assert_eq!(board.4, 100u64);
+    assert_eq!((board.5, board.6), (false, false));
+    assert_eq!(board.7, Amount::from(PRICE));
+    assert_eq!(board.8, 0u64);
+    // Plain transfer: the ticket moves to the stranger's account.
+    let resource = ticket_resource(&mut e, &buyer);
+    e.test.execute_expect_success(
+        e.test
+            .transaction()
+            .call_method(
+                buyer.account,
+                "withdraw_non_fungible",
+                args![resource, ticket_id(1)],
+            )
+            .put_last_instruction_output_on_workspace("ticket")
+            .call_method(
+                e.event,
+                "ticket_transfer",
+                args![Workspace("ticket"), stranger.account],
+            )
+            .build_and_seal(&buyer.key),
+        vec![buyer.proof.clone()],
+    );
+    // The new holder can now check in with their own proof.
+    check_in(&mut e, &stranger, 1);
+}
+
 #[test]
 fn non_owner_cannot_settle_but_owner_settles_80_20() {
     let mut e = event_fixture();
