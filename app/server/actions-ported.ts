@@ -9,10 +9,10 @@ import { and, asc, desc, eq } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import * as schema from "./schema";
 import { Resend } from "resend";
-import { readFile } from "node:fs/promises";
-import { existsSync } from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
+import {
+  LOGO_EMAIL_PNG_BASE64,
+  SOON_EMAIL_PNG_BASE64,
+} from "./email-assets";
 import type { ActionContext, Db } from "./context";
 
 // The action registry: plain entries, no space-sdk wrapper. The Vercel
@@ -219,25 +219,15 @@ export function buildVerificationEmail(
 }
 
 // Sends the branded verification email immediately through Resend,
-// with the Doorlist logo and Soon attached inline under the Content
-// Email images live at server/assets/ next to this module in source, but a
-// bundled serverless function flattens the layout: the bundle file sits at
-// the function root while included files keep their server/ prefix (or the
-// reverse). Try each layout and take the first file that exists, so the
-// branded email keeps its logo and Soon on every host.
-function assetFile(name: string): string {
-  const dir = path.dirname(fileURLToPath(import.meta.url));
-  for (const candidate of [
-    path.join(dir, "assets", name),
-    path.join(dir, "server", "assets", name),
-    path.join(dir, "..", "server", "assets", name),
-  ]) {
-    if (existsSync(candidate)) return candidate;
-  }
-  return path.join(dir, "assets", name);
-}
-
-// IDs the HTML points at (cid:doorlist-logo, cid:doorlist-soon).
+// with the Doorlist logo and Soon attached inline under the Content IDs
+// the HTML points at (cid:doorlist-logo, cid:doorlist-soon).
+// The images are embedded as base64 in server/email-assets.ts (generated
+// from server/assets/*.png by scripts/embed-email-assets.mjs) instead of
+// being read from disk: on Netlify the function bundle lives at
+// /var/task/netlify/functions/ while included files land at
+// /var/task/server/assets/, so no runtime file path matched and
+// requestEmailCode failed with ENOENT. Embedded bytes travel inside the
+// bundle on every host, so there is no path to get wrong.
 // Throws when RESEND_API_KEY is not set, so the caller can refuse the
 // request instead of creating a code nobody can receive.
 async function sendVerificationEmail(
@@ -249,10 +239,8 @@ async function sendVerificationEmail(
   if (!apiKey) throw new Error("Email is not configured yet");
   const from = process.env.EMAIL_FROM ?? "officialdoorlist@gmail.com";
   const mail = buildVerificationEmail(value, expiresInMinutes);
-  const [logo, soon] = await Promise.all([
-    readFile(assetFile("logo-email.png")),
-    readFile(assetFile("soon-email.png")),
-  ]);
+  const logo = Buffer.from(LOGO_EMAIL_PNG_BASE64, "base64");
+  const soon = Buffer.from(SOON_EMAIL_PNG_BASE64, "base64");
   const resend = new Resend(apiKey);
   const { error } = await resend.emails.send({
     from,

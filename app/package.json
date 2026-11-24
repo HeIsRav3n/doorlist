@@ -32,15 +32,15 @@
   "private": true,
   "scripts": {
     "build": "vite build",
+    "embed-email-assets": "node scripts/embed-email-assets.mjs",
+    "prebuild": "node scripts/embed-email-assets.mjs",
+    "pretest": "node scripts/embed-email-assets.mjs",
     "dev": "vite",
     "migrate": "tsx scripts/migrate.mjs",
     "preview": "vite preview",
     "seed": "tsx scripts/seed.mjs",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit -p tsconfig.json",
-    "restore-assets": "node scripts/restore-assets.mjs",
-    "prebuild": "node scripts/restore-assets.mjs",
-    "pretest": "node scripts/restore-assets.mjs"
+    "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "type": "module",
   "version": "1.0.0"

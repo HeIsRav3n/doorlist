@@ -26,7 +26,10 @@
   # supported"). @libsql/client is the Turso/file database driver;
   # @vercel/blob is only called when BLOB_READ_WRITE_TOKEN is set.
   external_node_modules = ["@libsql/client", "@vercel/blob"]
-  included_files = ["server/doorlist.db", "server/assets/**"]
+  # server/assets/** is no longer needed here: the email images are
+  # embedded as base64 in server/email-assets.ts (see
+  # scripts/embed-email-assets.mjs), so the send path reads no files.
+  included_files = ["server/doorlist.db"]
 
 # SPA fallback. force defaults to false, so real files under /assets/
 # (and any other file that exists in dist) are served as-is and only

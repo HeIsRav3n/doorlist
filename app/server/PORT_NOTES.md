@@ -169,9 +169,20 @@ Host differences that matter:
   with `Dynamic require ... is not supported`.
 - Bundlers flatten the file layout, so `server/db.ts` finds the bundled
   seed database by trying `doorlist.db`, `server/doorlist.db` and
-  `../server/doorlist.db` relative to the module, and the email images in
-  `server/actions-ported.ts` are found the same way (`assets/`,
-  `server/assets/`, `../server/assets/`).
+  `../server/doorlist.db` relative to the module.
+- The email images are **embedded, not read from disk**. The first
+  Netlify deploy failed live with
+  `ENOENT: no such file or directory, open '/var/task/netlify/functions/assets/logo-email.png'`:
+  the function bundle lives at `/var/task/netlify/functions/` while
+  `included_files` land at `/var/task/server/assets/`, so no candidate
+  path in the old `assetFile()` search matched. Fix (2026-11-24):
+  `scripts/embed-email-assets.mjs` generates `server/email-assets.ts`
+  (base64 of `server/assets/logo-email.png` and `soon-email.png`,
+  16,785 / 32,905 bytes) and `sendVerificationEmail` decodes those
+  bytes; no filesystem lookup happens at send time. The generator runs
+  as `prebuild` / `pretest`, the generated file is committed, and a
+  regression test asserts the embedded bytes match the PNGs byte for
+  byte. `netlify.toml` no longer includes `server/assets/**`.
 - In a serverless runtime the code directory is read-only, so the local
   file database is copied to /tmp on cold start (`server/db.ts`). That
   copy is per-instance and ephemeral — Turso is the persistent option.

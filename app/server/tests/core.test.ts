@@ -4,7 +4,11 @@
 // asset path changed.
 
 import { describe, expect, test } from "vitest";
-import { statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
+import {
+  LOGO_EMAIL_PNG_BASE64,
+  SOON_EMAIL_PNG_BASE64,
+} from "../email-assets";
 import {
   WALLET_DISCOUNT_RATE,
   XP_PER_CHECK_IN,
@@ -146,6 +150,23 @@ describe("verification email template", () => {
     expect(logoBytes).toBeLessThan(50_000);
     expect(soonBytes).toBeLessThan(50_000);
     expect(logoBytes + soonBytes).toBeLessThan(150_000);
+  });
+
+  test("the embedded email images match the PNG files byte for byte", () => {
+    // Regression test for the Netlify ENOENT: the send path no longer
+    // reads the images from disk, it uses these embedded bytes, so if
+    // the PNGs change without re-embedding, this fails before shipping.
+    const assets = new URL("../assets/", import.meta.url);
+    const logo = readFileSync(new URL("logo-email.png", assets));
+    const soon = readFileSync(new URL("soon-email.png", assets));
+    expect(Buffer.from(LOGO_EMAIL_PNG_BASE64, "base64").equals(logo)).toBe(
+      true,
+    );
+    expect(Buffer.from(SOON_EMAIL_PNG_BASE64, "base64").equals(soon)).toBe(
+      true,
+    );
+    expect(logo.length).toBeLessThan(50_000);
+    expect(soon.length).toBeLessThan(50_000);
   });
 
   test("custom image sources replace the inline image defaults", () => {
