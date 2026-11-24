@@ -1,0 +1,215 @@
+// Doorlist core tests: the money maths and the auth primitives.
+// Run with `npm test` (vitest). Ported from the Muse space; all 24
+// tests kept, only the runner import, the module path and the email
+// asset path changed.
+
+import { describe, expect, test } from "vitest";
+import { statSync } from "node:fs";
+import {
+  WALLET_DISCOUNT_RATE,
+  XP_PER_CHECK_IN,
+  buildVerificationEmail,
+  dropPendingEmailCode,
+  hashEmailCode,
+  hashSignInPin,
+  holderGameStats,
+  sixDigitCode,
+  stashPendingEmailCode,
+  takePendingEmailCode,
+  walletPriceOf,
+} from "../actions-ported";
+
+describe("wallet discount pricing", () => {
+  test("the discount rate is 25 percent", () => {
+    expect(WALLET_DISCOUNT_RATE).toBe(0.25);
+  });
+
+  test("wallet buyers pay three quarters of the listed price", () => {
+    expect(walletPriceOf(100)).toBe(75);
+    expect(walletPriceOf(40)).toBe(30);
+    expect(walletPriceOf(200)).toBe(150);
+  });
+
+  test("wallet prices round to whole cents and free stays free", () => {
+    expect(walletPriceOf(33.33)).toBe(25);
+    expect(walletPriceOf(19.99)).toBe(14.99);
+    expect(walletPriceOf(0)).toBe(0);
+  });
+});
+
+describe("email verification codes", () => {
+  test("codes are always six digits", () => {
+    for (let i = 0; i < 200; i++) {
+      expect(sixDigitCode()).toMatch(/^\d{6}$/);
+    }
+  });
+
+  test("codes are not constant", () => {
+    const seen = new Set(Array.from({ length: 50 }, () => sixDigitCode()));
+    expect(seen.size).toBeGreaterThan(40);
+  });
+
+  test("the stored hash matches only the exact email and code pair", async () => {
+    const a = await hashEmailCode("a@example.com", "123456");
+    const again = await hashEmailCode("a@example.com", "123456");
+    const otherCode = await hashEmailCode("a@example.com", "654321");
+    const otherEmail = await hashEmailCode("b@example.com", "123456");
+    expect(a).toBe(again);
+    expect(a).not.toBe(otherCode);
+    expect(a).not.toBe(otherEmail);
+  });
+
+  test("the hash never contains the code itself", async () => {
+    const hash = await hashEmailCode("a@example.com", "123456");
+    expect(hash).toMatch(/^[0-9a-f]{64}$/);
+    expect(hash).not.toContain("123456");
+  });
+
+  test("a stashed code can be taken exactly once", () => {
+    stashPendingEmailCode("fetch@example.com", "123456", Date.now() + 600000);
+    const first = takePendingEmailCode("fetch@example.com");
+    expect(first?.code).toBe("123456");
+    expect(takePendingEmailCode("fetch@example.com")).toBeNull();
+  });
+
+  test("a dropped code can no longer be taken", () => {
+    stashPendingEmailCode("drop@example.com", "654321", Date.now() + 600000);
+    dropPendingEmailCode("drop@example.com");
+    expect(takePendingEmailCode("drop@example.com")).toBeNull();
+  });
+
+  test("stashing a fresh code replaces the one before it", () => {
+    stashPendingEmailCode("swap@example.com", "111111", Date.now() + 600000);
+    stashPendingEmailCode("swap@example.com", "222222", Date.now() + 600000);
+    expect(takePendingEmailCode("swap@example.com")?.code).toBe("222222");
+  });
+});
+
+describe("verification email template", () => {
+  const mail = buildVerificationEmail("123456", 10);
+
+  test("the subject is plain and names the code", () => {
+    expect(mail.subject).toBe("Your Doorlist code");
+  });
+
+  test("the HTML header carries the logo, the wordmark, Soon and the tagline", () => {
+    expect(mail.html).toContain('src="cid:doorlist-logo"');
+    expect(mail.html).toContain('alt="Doorlist logo"');
+    expect(mail.html).toContain('src="cid:doorlist-soon"');
+    expect(mail.html).toContain('alt="Soon, the Doorlist mascot"');
+    expect(mail.html).toContain("oorlist");
+    expect(mail.html).toContain("Find it. Book it. Walk in.");
+  });
+
+  test("the code is shown in both bodies and Powered by Tari closes both", () => {
+    expect(mail.html).toContain("123456");
+    expect(mail.text).toContain("123456");
+    expect(mail.html).toContain("Powered by Tari");
+    expect(mail.text).toContain("Powered by Tari");
+    expect(mail.text).toContain("Find it. Book it. Walk in.");
+  });
+
+  test("the copy explains what the code is for and how long it lasts", () => {
+    expect(mail.text).toContain("confirm your email address");
+    expect(mail.text).toContain("expires in 10 minutes");
+    expect(mail.text).toContain("5 tries");
+    expect(mail.text).toContain("can be used once");
+  });
+
+  test("no visible copy carries a hyphen, in either body or the subject", () => {
+    expect(mail.subject).not.toContain("-");
+    expect(mail.text).not.toContain("-");
+    const visible = mail.html
+      .replace(/<head>[\s\S]*?<\/head>/, " ")
+      .replace(/<[^>]*>/g, " ");
+    expect(visible).not.toContain("-");
+  });
+
+  test("no contest or sales copy appears anywhere in the email", () => {
+    const all = `${mail.subject}\n${mail.text}\n${mail.html}`.toLowerCase();
+    expect(all).not.toContain("contest");
+    expect(all).not.toContain("prize");
+    expect(all).not.toContain("winner");
+    expect(all).not.toContain("discount");
+    expect(all).not.toContain("offer");
+  });
+
+  test("the two inline email images stay small so the email loads fast", () => {
+    // The logo shows at 64 by 64 and Soon at 104 wide in the email.
+    // Their files are sized at twice the display size and compressed,
+    // so each one stays well under 50 KB and the pair well under
+    // 150 KB. If a full size original ever lands here again, this
+    // test fails before a slow email ships.
+    const assets = new URL("../assets/", import.meta.url);
+    const logoBytes = statSync(new URL("logo-email.png", assets)).size;
+    const soonBytes = statSync(new URL("soon-email.png", assets)).size;
+    expect(logoBytes).toBeLessThan(50_000);
+    expect(soonBytes).toBeLessThan(50_000);
+    expect(logoBytes + soonBytes).toBeLessThan(150_000);
+  });
+
+  test("custom image sources replace the inline image defaults", () => {
+    const custom = buildVerificationEmail(
+      "654321",
+      7,
+      "https://example.com/logo.png",
+      "https://example.com/soon.png",
+    );
+    expect(custom.html).toContain('src="https://example.com/logo.png"');
+    expect(custom.html).toContain('src="https://example.com/soon.png"');
+    expect(custom.html).toContain("654321");
+    expect(custom.text).toContain("expires in 7 minutes");
+  });
+});
+
+describe("sign in PINs", () => {
+  test("a PIN hash verifies only for the same tag and PIN", async () => {
+    const stored = await hashSignInPin("alex_nights", "246810");
+    expect(await hashSignInPin("alex_nights", "246810")).toBe(stored);
+    expect(await hashSignInPin("alex_nights", "135791")).not.toBe(stored);
+    expect(await hashSignInPin("sam_gigs", "246810")).not.toBe(stored);
+  });
+
+  test("the stored hash is a digest, never the PIN", async () => {
+    const hash = await hashSignInPin("alex_nights", "246810");
+    expect(hash).toMatch(/^[0-9a-f]{64}$/);
+    expect(hash).not.toContain("246810");
+  });
+});
+
+describe("gaming layer from real check ins", () => {
+  const day = (y: number, m: number, d: number, h = 20) =>
+    new Date(Date.UTC(y, m, d, h));
+
+  test("no check ins means no XP and no streak", () => {
+    const s = holderGameStats([]);
+    expect(s.checkIns).toBe(0);
+    expect(s.xp).toBe(0);
+    expect(s.currentStreak).toBe(0);
+    expect(s.bestStreak).toBe(0);
+  });
+
+  test("XP is exactly the per check in rate times the count", () => {
+    const s = holderGameStats([day(2026, 10, 1), day(2026, 10, 3)]);
+    expect(s.checkIns).toBe(2);
+    expect(s.xp).toBe(2 * XP_PER_CHECK_IN);
+  });
+
+  test("two check ins on one day count once towards the streak", () => {
+    const s = holderGameStats([day(2026, 10, 1, 12), day(2026, 10, 1, 23)]);
+    expect(s.checkIns).toBe(2);
+    expect(s.bestStreak).toBe(1);
+    expect(s.currentStreak).toBe(1);
+  });
+
+  test("consecutive days build a streak and a gap breaks the current one", () => {
+    const s = holderGameStats([
+      day(2026, 10, 1),
+      day(2026, 10, 2),
+      day(2026, 10, 3),
+      day(2026, 10, 10),
+    ]);
+    expect(s.bestStreak).toBe(3);
+    expect(s.currentStreak).toBe(1);
+  });
+});

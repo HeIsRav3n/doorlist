@@ -1,0 +1,727 @@
+@import url('https://api.fontshare.com/v2/css?f[]=space-grotesk@500,600,700&f[]=general-sans@400,500,600,700&display=swap');
+@import "tailwindcss";
+@import "tailwindcss-safe-area";
+
+@theme {
+  --text-xs: 12px;
+  --text-xs--line-height: 16px;
+  --text-sm: 14px;
+  --text-sm--line-height: 20px;
+  --text-base: 16px;
+  --text-base--line-height: 24px;
+  --text-lg: 18px;
+  --text-lg--line-height: 28px;
+  --text-xl: 20px;
+  --text-xl--line-height: 28px;
+  --text-2xl: 24px;
+  --text-2xl--line-height: 32px;
+  --text-3xl: 30px;
+  --text-3xl--line-height: 36px;
+  --text-4xl: 36px;
+  --text-4xl--line-height: 40px;
+  --font-display: "Space Grotesk", "General Sans", system-ui, sans-serif;
+}
+
+:root {
+  color-scheme: light dark;
+  --bg: #f4efe6;
+  --surface: #fffdf8;
+  --surface-2: #ece3d1;
+  --ink: #140f22;
+  --text: #1c1730;
+  --dim: #655a7d;
+  --border: #d9cdb6;
+  --accent: #ff4d3d;
+  --accent-ink: #ffffff;
+  --lime: #6f9a0e;
+  --lime-bright: #c6f24e;
+  --plum: #221638;
+  --plum-2: #322052;
+  --lav: #a99fd1;
+  --radius: 20px;
+  --space-surface: var(--surface);
+  --space-surface-alt: var(--surface-2);
+  --space-muted: var(--dim);
+  --space-border: var(--border);
+  --space-accent: var(--accent);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #14101f;
+    --surface: #1e1833;
+    --surface-2: #2a2145;
+    --ink: #f6f1e7;
+    --text: #f2eefc;
+    --dim: #a99fd1;
+    --border: #3a2f5c;
+    --lime: #c6f24e;
+  }
+}
+
+@layer base {
+  button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) {
+    min-height: 2.25rem;
+  }
+  html {
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+    overflow-x: clip;
+  }
+  body {
+    font-family: "General Sans", system-ui, -apple-system, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    overflow-x: clip;
+  }
+  img, svg, video, canvas {
+    max-width: 100%;
+  }
+  input, select, textarea {
+    max-width: 100%;
+  }
+  p, span, h1, h2, h3, h4, li {
+    overflow-wrap: break-word;
+  }
+  /* Flex and grid children may shrink below their content size, so a
+     long name, price or address truncates or wraps inside its own
+     cell instead of pushing the whole row past the screen edge.
+     Fixed size children keep their size: they opt out with their
+     own width and shrink settings, which this rule never overrides. */
+  .flex > *, .grid > * {
+    min-width: 0;
+  }
+  /* Checkboxes and radios inside a flex row keep their full size;
+     only the words beside them give way. */
+  .flex > input[type="checkbox"], .flex > input[type="radio"] {
+    flex: none;
+  }
+}
+
+/* Mini Soon beside an uploaded profile photo: he bobs gently in
+   place, standing clear of the photo circle so neither overlaps the
+   name beside it. All of it stops under reduced motion. */
+.dl-mini-soon {
+  animation: dl-mini-soon-bob 3.2s ease-in-out infinite;
+  filter: drop-shadow(0 2px 4px rgba(20, 15, 34, 0.35));
+}
+@keyframes dl-mini-soon-bob {
+  0%, 100% { transform: translateY(0) rotate(-1.5deg); }
+  50% { transform: translateY(-2.5px) rotate(1.5deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dl-mini-soon { animation: none; }
+}
+
+.font-display {
+  font-family: var(--font-display);
+  letter-spacing: -0.015em;
+}
+
+/* The Doorlist wordmark: the D is a glossy arched door with a gold
+   doorknob, the rest of the name is glossy gradient type with a top
+   sheen and a soft depth shadow, so the whole lockup reads as one
+   raised, polished sign. Colours are the brand set: coral door, gold
+   knob, gold to coral type. */
+.dl-wordmark {
+  display: inline-flex;
+  align-items: flex-end;
+  font-family: var(--font-display);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1;
+  filter: drop-shadow(0 0.05em 0 rgba(20, 15, 34, 0.3))
+    drop-shadow(0 0.12em 0.22em rgba(20, 15, 34, 0.22));
+}
+.dl-wordmark-door {
+  flex: none;
+  margin-right: 0.015em;
+  margin-bottom: 0.015em;
+}
+.dl-wordmark-text {
+  position: relative;
+  background: linear-gradient(
+    178deg,
+    #ffe9a8 0%,
+    #ffc46b 26%,
+    #ff7a3d 52%,
+    #ff4d3d 76%,
+    #d63a2e 100%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.dl-wordmark-text::after {
+  content: attr(data-text);
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.85) 0%,
+    rgba(255, 255, 255, 0.28) 30%,
+    rgba(255, 255, 255, 0) 52%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  pointer-events: none;
+}
+
+/* 3D ticket / route stage */
+.stage-3d {
+  perspective: 1100px;
+}
+.tilt-3d {
+  transform: rotateX(14deg) rotateY(-10deg) rotateZ(1deg);
+  transform-style: preserve-3d;
+  transition: transform 0.5s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.tilt-3d-flat {
+  transform: rotateX(0deg) rotateY(0deg);
+}
+/* On phone widths the full tilt swings the ticket corners toward
+   the screen edges, so the angle eases right down and the stage
+   keeps a small side inset. The ticket still reads as a raised
+   card, it just never reaches past the padding. */
+@media (max-width: 640px) {
+  .tilt-3d { transform: rotateX(9deg) rotateY(-5deg) rotateZ(0.5deg); }
+  .tilt-3d-flat { transform: rotateX(0deg) rotateY(0deg); }
+  .stage-3d { padding-inline: 3px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tilt-3d { transform: none; transition: none; }
+}
+
+/* Motion system: one calm language across the app. Views rise in, sheets
+   pop, lists stagger, the live dot breathes. Everything switches off under
+   prefers-reduced-motion. */
+@keyframes dl-rise {
+  from { opacity: 0; transform: translateY(14px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes dl-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes dl-pop {
+  from { opacity: 0; transform: translateY(18px) scale(0.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes dl-pulse-dot {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.8); }
+}
+.dl-view { animation: dl-rise 0.45s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+.dl-fade { animation: dl-fade 0.3s ease both; }
+.dl-sheet { animation: dl-pop 0.38s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+.dl-stagger > * { animation: dl-rise 0.5s cubic-bezier(0.2, 0.8, 0.2, 1) backwards; }
+.dl-stagger > *:nth-child(2) { animation-delay: 0.06s; }
+.dl-stagger > *:nth-child(3) { animation-delay: 0.12s; }
+.dl-stagger > *:nth-child(4) { animation-delay: 0.18s; }
+.dl-stagger > *:nth-child(5) { animation-delay: 0.24s; }
+.dl-stagger > *:nth-child(n + 6) { animation-delay: 0.3s; }
+.dl-live-dot { animation: dl-pulse-dot 1.8s ease-in-out infinite; }
+.dl-press { transition: transform 0.15s ease, background-color 0.2s ease, color 0.2s ease, border-color 0.2s ease; }
+.dl-press:active { transform: scale(0.97); }
+/* Tap zoom for cards and section panels: while a card is pressed it
+   grows a little, then settles back smoothly on release. It is
+   declared after .dl-press so a card carrying both classes zooms in
+   instead of shrinking. The grow is small enough that a scaled card
+   stays inside the page padding, so nothing overflows or clips. */
+.dl-zoom { transition: transform 0.28s cubic-bezier(0.2, 0.8, 0.2, 1); }
+.dl-zoom:active { transform: scale(1.02); }
+.dl-nav-dot { transition: opacity 0.25s ease, transform 0.25s cubic-bezier(0.2, 0.8, 0.2, 1); }
+
+/* Glossy glass: standalone join buttons and the floating wallet guide
+   button. A translucent panel with a bright top sheen, a soft inner
+   edge light and a deep drop shadow, so each one reads as a piece of
+   polished glass standing on its own rather than a row inside a card. */
+/* This class must never set `position`: callers position the button
+   themselves (the join buttons use Tailwind's `relative`, the floating
+   wallet guide button uses `fixed`), and an unlayered position here
+   would override those utilities and drop the button back into the
+   page flow. */
+/* The sheen is painted as the top layer of the button's own background
+   (see the .dl-glass-plum / .dl-glass-clear stacks below), never as a
+   separate pseudo element layer. A separate layer gets split by any
+   child that paints on top of it — the 25% off badge inside the wallet
+   button cut a clean vertical seam through the glass that way. As one
+   background stack the sheen is a single paint pass across the whole
+   button, and children and overlay badges simply paint over it, so it
+   always runs clean underneath them with no break. */
+.dl-glass-btn {
+  overflow: hidden;
+  isolation: isolate;
+  backdrop-filter: blur(16px) saturate(1.5);
+  -webkit-backdrop-filter: blur(16px) saturate(1.5);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.55),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.12),
+    0 14px 32px rgba(20, 15, 34, 0.28);
+}
+.dl-glass-plum {
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.38) 0%, rgba(255, 255, 255, 0.08) 46%, rgba(255, 255, 255, 0) 62%),
+    linear-gradient(155deg, rgba(62, 40, 102, 0.92) 0%, rgba(34, 22, 56, 0.85) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  color: #f6f1e7;
+}
+.dl-glass-clear {
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.38) 0%, rgba(255, 255, 255, 0.08) 46%, rgba(255, 255, 255, 0) 62%),
+    linear-gradient(155deg, rgba(255, 255, 255, 0.62) 0%, rgba(255, 255, 255, 0.22) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  color: var(--text);
+}
+@media (prefers-color-scheme: dark) {
+  .dl-glass-clear {
+    background:
+      linear-gradient(180deg, rgba(255, 255, 255, 0.38) 0%, rgba(255, 255, 255, 0.08) 46%, rgba(255, 255, 255, 0) 62%),
+      linear-gradient(155deg, rgba(255, 255, 255, 0.14) 0%, rgba(255, 255, 255, 0.05) 100%);
+    border-color: rgba(255, 255, 255, 0.22);
+  }
+  .dl-glass-plum {
+    border-color: rgba(255, 255, 255, 0.2);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dl-view, .dl-fade, .dl-sheet, .dl-stagger > *, .dl-live-dot { animation: none; }
+  .dl-press, .dl-press:active, .dl-nav-dot, .dl-zoom, .dl-zoom:active { transition: none; transform: none; }
+}
+
+/* Animated logo, one 8s story loop in four beats:
+   1. A red carpet rolls out toward the door.
+   2. The door swings open.
+   3. The disco lights switch on INSIDE the room, behind the doorway:
+      beams, mirror ball, glow and floor spots all live in .dl-logo-lights,
+      which stays dark until the door is opening.
+   4. The whole scene zooms through the doorway, like walking inside,
+      holds in the party, then eases back out and resets.
+   All of it stops under prefers-reduced-motion, leaving the carpet out,
+   the door resting half open and the lights on. */
+.dl-logo {
+  position: relative;
+  overflow: hidden;
+  flex: none;
+  background: var(--plum);
+  box-shadow: 0 6px 18px rgba(20, 15, 34, 0.35);
+}
+.dl-logo-zoom {
+  position: absolute;
+  inset: 0;
+  transform-origin: 50% 56%;
+  animation: dl-logo-zoom 8s cubic-bezier(0.45, 0, 0.2, 1) infinite;
+}
+.dl-logo-room {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(120% 90% at 50% 38%, #2c1c4e 0%, var(--plum) 62%, #170f2a 100%);
+}
+/* The inside of the room. This layer is exactly the doorway opening
+   (same box as .dl-logo-frame) with overflow hidden and the arch
+   radius, so every light effect — beams, ball, glow, spots — is
+   clipped INSIDE the doorway and can never spill onto the walls.
+   Dark until the door opens, then the party lights come on and stay
+   on while we walk in. */
+.dl-logo-lights {
+  position: absolute;
+  left: 50%;
+  bottom: 14%;
+  width: 37%;
+  height: 55%;
+  transform: translateX(-50%);
+  overflow: hidden;
+  border-radius: 999px 999px 0 0;
+  background: radial-gradient(120% 90% at 50% 30%, #251847 0%, #170f2a 72%);
+  opacity: 1;
+  animation: dl-lights-on 8s ease-in-out infinite;
+}
+.dl-logo-beam {
+  position: absolute;
+  inset: -45%;
+  background: conic-gradient(from 0deg, transparent 0deg, rgba(198, 242, 78, 0.22) 18deg, transparent 42deg, transparent 128deg, rgba(255, 77, 61, 0.20) 150deg, transparent 176deg, transparent 248deg, rgba(169, 159, 209, 0.26) 272deg, transparent 296deg);
+  animation: dl-beam-spin 9s linear infinite;
+}
+.dl-logo-beam-b { animation-duration: 15s; animation-direction: reverse; opacity: 0.7; }
+.dl-logo-ball {
+  position: absolute;
+  top: 9%;
+  left: 50%;
+  width: 36%;
+  aspect-ratio: 1;
+  margin-left: -18%;
+  border-radius: 9999px;
+  background: radial-gradient(circle at 35% 30%, #fdfdfd, #b9c4d6 55%, #7c8794);
+  box-shadow: 0 0 10px rgba(255, 255, 255, 0.55);
+  transform-origin: 50% -40%;
+  animation: dl-ball-sway 3.6s ease-in-out infinite;
+}
+.dl-logo-ball::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: -42%;
+  width: 1.5px;
+  height: 44%;
+  background: rgba(246, 241, 231, 0.7);
+}
+.dl-logo-ball-dot {
+  position: absolute;
+  border-radius: 9999px;
+  background: #fff;
+  opacity: 0.85;
+  animation: dl-spot-pulse 1.6s ease-in-out infinite;
+}
+/* A soft round pool of warm light hanging in the room, brightest at
+   its heart and fading out at the edges. No hard shapes. */
+.dl-logo-glow {
+  position: absolute;
+  left: 50%;
+  top: 46%;
+  width: 150%;
+  height: 64%;
+  transform: translate(-50%, -50%);
+  border-radius: 9999px;
+  background: radial-gradient(ellipse at center, rgba(255, 209, 102, 0.6) 0%, rgba(198, 242, 78, 0.22) 48%, transparent 72%);
+  opacity: 0.9;
+  animation: dl-glow-sync 8s ease-in-out infinite;
+}
+/* Tiny stars twinkling inside the room while the party is on. */
+.dl-logo-spark {
+  position: absolute;
+  border-radius: 9999px;
+  background: #ffe9a8;
+  box-shadow: 0 0 4px rgba(255, 233, 168, 0.9);
+  animation: dl-spot-pulse 2.2s ease-in-out infinite;
+}
+.dl-logo-frame {
+  position: absolute;
+  left: 50%;
+  bottom: 14%;
+  width: 37%;
+  height: 55%;
+  transform: translateX(-50%);
+  border: 2px solid rgba(246, 241, 231, 0.9);
+  border-bottom: none;
+  border-radius: 999px 999px 0 0;
+  background: transparent;
+  perspective: 140px;
+}
+.dl-logo-door {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: linear-gradient(160deg, #ff6a5c, var(--accent) 60%, #d63a2e);
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.15);
+  transform-origin: left center;
+  animation: dl-door-swing 8s ease-in-out infinite;
+}
+.dl-logo-knob {
+  position: absolute;
+  right: 13%;
+  top: 52%;
+  width: 13%;
+  aspect-ratio: 1;
+  border-radius: 9999px;
+  background: #ffe9a8;
+  box-shadow: 0 0 4px rgba(0, 0, 0, 0.35);
+}
+/* The Doorlist emblem painted on the door itself: a gold ring with a
+   bold D, centred on the panel. It swings with the door because it
+   lives inside it. Size comes from the component (it scales with the
+   logo), this rule only paints it. */
+.dl-logo-mark {
+  position: absolute;
+  left: 50%;
+  top: 36%;
+  transform: translate(-50%, -50%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1.5px solid rgba(255, 233, 168, 0.9);
+  border-radius: 9999px;
+  background: rgba(20, 15, 34, 0.22);
+  color: #ffe9a8;
+  font-family: var(--font-display);
+  font-weight: 700;
+  line-height: 1;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+.dl-logo-floor {
+  position: absolute;
+  left: 10%;
+  right: 10%;
+  bottom: 5%;
+  display: flex;
+  justify-content: space-between;
+}
+.dl-logo-spot {
+  width: 13%;
+  aspect-ratio: 1;
+  border-radius: 9999px;
+  background: var(--lime-bright);
+  animation: dl-spot-pulse 1.8s ease-in-out infinite;
+}
+.dl-logo-spot:nth-child(2) { background: #ff4d3d; }
+.dl-logo-spot:nth-child(3) { background: #ffd166; }
+.dl-logo-spot:nth-child(4) { background: var(--lav); }
+/* Beat 1: the red carpet rolls out first, from the door toward you.
+   It is laid to the doorway: its top edge starts exactly at the door
+   threshold (the frame ends 14% above the tile bottom, the carpet is
+   14% tall) and is exactly the door's width (37% of the tile, which
+   is 21% to 79% of the carpet's own width), then it fans out wider
+   toward the viewer like a real carpet in perspective. */
+.dl-logo-carpet {
+  position: absolute;
+  left: 18%;
+  width: 64%;
+  bottom: 0;
+  height: 14%;
+  background:
+    linear-gradient(90deg, transparent 44%, rgba(255, 233, 168, 0.35) 50%, transparent 56%),
+    linear-gradient(to top, #a11f16, #e2483a 45%, #c22e20);
+  clip-path: polygon(21% 0, 79% 0, 100% 100%, 0 100%);
+  transform-origin: top center;
+  animation: dl-carpet-roll 8s ease-in-out infinite;
+}
+@keyframes dl-carpet-roll {
+  0% { transform: scaleY(0); opacity: 0; }
+  3% { opacity: 1; }
+  13%, 90% { transform: scaleY(1); opacity: 1; }
+  98%, 100% { transform: scaleY(0); opacity: 0; }
+}
+/* Beat 2: the door swings wide open and stays open while we are inside. */
+@keyframes dl-door-swing {
+  0%, 12% { transform: rotateY(0deg); }
+  32%, 86% { transform: rotateY(-82deg); }
+  97%, 100% { transform: rotateY(0deg); }
+}
+/* Beat 3: the disco lights come on inside as soon as the door opens. */
+@keyframes dl-lights-on {
+  0%, 20% { opacity: 0; }
+  36%, 88% { opacity: 1; }
+  97%, 100% { opacity: 0; }
+}
+@keyframes dl-glow-sync {
+  0%, 22% { opacity: 0; }
+  40%, 88% { opacity: 1; }
+  97%, 100% { opacity: 0; }
+}
+/* Beat 4: walk in. The view pushes through the doorway, holds inside
+   the party, then steps back out before the loop resets. */
+@keyframes dl-logo-zoom {
+  0%, 34% { transform: scale(1); }
+  58%, 80% { transform: scale(2.15); }
+  94%, 100% { transform: scale(1); }
+}
+@keyframes dl-beam-spin { to { transform: rotate(360deg); } }
+@keyframes dl-ball-sway {
+  0%, 100% { transform: rotate(-7deg); }
+  50% { transform: rotate(7deg); }
+}
+@keyframes dl-spot-pulse {
+  0%, 100% { opacity: 0.35; transform: scale(0.8); }
+  50% { opacity: 1; transform: scale(1.15); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dl-logo-zoom, .dl-logo-lights, .dl-logo-beam, .dl-logo-ball, .dl-logo-ball-dot, .dl-logo-glow, .dl-logo-spark, .dl-logo-door, .dl-logo-spot, .dl-logo-carpet { animation: none; }
+  .dl-logo-lights { opacity: 1; }
+  .dl-logo-glow { opacity: 0.9; }
+  .dl-logo-door { transform: rotateY(-40deg); }
+  .dl-logo-carpet { transform: none; opacity: 1; }
+}
+
+/* Soon in the bottom left corner is the exact portrait the owner
+   supplied, cut out with no background, shown at full texture so the
+   worn scales, shell plates, head spots, brown eyes, woven sash, blue
+   gem with gold trim and the GOLD TICKET lettering all stay readable.
+   He is animated live with CSS 3D motion: the figure sways in
+   perspective, breathes and bobs, his waving hand is a clipped copy
+   of the same portrait rocking on its wrist, and two eyelids blink
+   over his eyes. The ticket in his hand is part of the portrait
+   itself and is never copied, lifted or overlaid: no badge, no
+   second ticket, no extra lettering sits on him. The gentle float is
+   still used by his portrait inside the collectible and Play views.
+   Everything stops under prefers reduced motion, leaving him
+   standing still with his eyes open. */
+.dl-soon-stage { perspective: 700px; }
+/* Corner sizing: full 174px on wide screens, 118px on phone widths so
+   he never covers half a 390px screen, and a 54px peek when tucked. */
+.dl-soon-size {
+  width: min(174px, 44vw);
+  transition: width 0.35s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+@media (max-width: 640px) {
+  .dl-soon-size { width: min(118px, 32vw); }
+}
+/* The smallest phones get a slightly smaller Soon again, so he and
+   his welcome box together always leave the content beside them
+   fully readable. */
+@media (max-width: 400px) {
+  .dl-soon-size { width: min(104px, 29vw); }
+  .dl-soon-size.dl-soon-tucked { width: 54px; }
+}
+.dl-soon-size.dl-soon-tucked { width: 54px; }
+@media (prefers-reduced-motion: reduce) {
+  .dl-soon-size { transition: none; }
+}
+/* Reserved clear space for Soon at the foot of every scrollable
+   screen. He stands fixed at the bottom left, so without this the
+   last card on a page can never scroll out from underneath him: at
+   rest he sat over the Tari Ootle indexers card on Discover and hid
+   its Esmeralda row and Checked line. The bottom padding below is
+   his full standing height plus the gap between his feet and the
+   screen edge plus a 24px breathing gap, so when a page is scrolled
+   to its end the last card, line of text or button rests completely
+   above his head, on phones, tablets and desktop alike. His height
+   is his width times the tallest of his three artworks (the glossy
+   portrait, 1850 / 1120), so the space is right whichever style a
+   member picks: 174px wide stands 288px tall, 118px stands 195px,
+   104px stands 172px. While the page moves he still tucks to his
+   small peek on his own, and at rest he only stands where his
+   place is clear of painted content (the zoneBlocked check in
+   components.tsx): this reserved foot is the one place on every
+   screen that is always clear, so it is where he comes back to. */
+/* The signed in screens: his feet sit 4.25rem above the screen
+   bottom, clear of the bottom nav. */
+.dl-main-clear {
+  padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 380px);
+}
+@media (max-width: 640px) {
+  .dl-main-clear {
+    padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 287px);
+  }
+}
+@media (max-width: 400px) {
+  .dl-main-clear {
+    padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 264px);
+  }
+}
+/* The signed out welcome gate has no bottom nav, so his feet sit
+   1rem above the screen bottom and the reserved space is shorter
+   by exactly that difference. */
+.dl-gate-clear {
+  padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 328px);
+}
+@media (max-width: 640px) {
+  .dl-gate-clear {
+    padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 235px);
+  }
+}
+@media (max-width: 400px) {
+  .dl-gate-clear {
+    padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 212px);
+  }
+}
+.dl-soon-figure {
+  transform-style: preserve-3d;
+  animation: dl-soon-sway 7s ease-in-out infinite;
+}
+.dl-soon-breathe { animation: dl-soon-breathe 3.4s ease-in-out infinite; }
+.dl-soon-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.dl-soon-wave {
+  clip-path: polygon(0% 26%, 22% 26%, 21% 38%, 30% 44%, 31% 51%, 12% 51%, 0% 47%);
+  transform-origin: 20% 45%;
+  animation: dl-soon-wave 9s ease-in-out infinite;
+}
+.dl-soon-lid {
+  position: absolute;
+  border-radius: 50%;
+  background: linear-gradient(180deg, #a5d178 0%, #86bd58 55%, #6ea843 100%);
+  box-shadow: inset 0 -3px 4px rgba(46, 84, 22, 0.45);
+  transform: scaleY(0);
+  transform-origin: 50% 0%;
+  animation: dl-soon-blink 4.8s ease-in-out infinite;
+  pointer-events: none;
+}
+.dl-soon-float { animation: dl-soon-float 3.4s ease-in-out infinite; }
+.dl-soon-bubble {
+  transform-origin: 18% 100%;
+  animation: dl-bubble-pop 0.35s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+/* The flat drawn Soon (inline SVG in components.tsx) waves and blinks
+   with the same keyframes as the portrait layers below. SVG pieces
+   need their own transform boxes so the rotation and the blink scale
+   pivot on the arm and on each eyelid, not on the whole drawing. */
+.dl-soon-arm-wave {
+  transform-box: fill-box;
+  transform-origin: 50% 96%;
+  animation: dl-soon-wave 9s ease-in-out infinite;
+}
+.dl-soon-eye-lid {
+  transform-box: fill-box;
+  transform-origin: 50% 0%;
+  transform: scaleY(0);
+  animation: dl-soon-blink 4.8s ease-in-out infinite;
+}
+@keyframes dl-soon-sway {
+  0%, 100% { transform: rotateY(-4deg) rotateX(1deg); }
+  50% { transform: rotateY(4deg) rotateX(0deg); }
+}
+@keyframes dl-soon-breathe {
+  0%, 100% { transform: translateY(0) scale(1, 1); }
+  50% { transform: translateY(-6px) scale(1.006, 1.012); }
+}
+@keyframes dl-soon-wave {
+  0%, 62%, 84%, 100% { transform: rotate(0deg); }
+  66% { transform: rotate(-9deg); }
+  70% { transform: rotate(6deg); }
+  74% { transform: rotate(-8deg); }
+  78% { transform: rotate(5deg); }
+}
+@keyframes dl-soon-blink {
+  0%, 91%, 98%, 100% { transform: scaleY(0); }
+  94% { transform: scaleY(1); }
+}
+@keyframes dl-bubble-pop {
+  from { opacity: 0; transform: translateY(6px) scale(0.92); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes dl-soon-float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-9px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dl-soon-float, .dl-soon-bubble, .dl-soon-figure, .dl-soon-breathe, .dl-soon-wave, .dl-soon-lid, .dl-soon-arm-wave, .dl-soon-eye-lid { animation: none; }
+  .dl-soon-lid { transform: scaleY(0); }
+  .dl-soon-eye-lid { transform: scaleY(0); }
+}
+
+/* Perforated ticket edge */
+.ticket-perf {
+  background-image: radial-gradient(circle at 6px 6px, var(--bg) 5px, transparent 5.5px);
+  background-size: 100% 18px;
+  background-repeat: repeat-y;
+  width: 12px;
+}
+
+/* Map pin + selection styles used by hatch-maps helpers */
+.pin {
+  width: 26px;
+  height: 26px;
+  border-radius: 9999px;
+  background: var(--accent);
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 700;
+  border: 2px solid #fff;
+  box-shadow: 0 2px 8px rgba(0,0,0,0.35);
+}
+.pin--on {
+  background: var(--lime-bright);
+  color: #14101f;
+}
+.map-selected {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}

@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+    <meta name="color-scheme" content="light dark" />
+    <link rel="icon" href="/assets/logo.webp" />
+    <title>Doorlist</title>
+    <!-- Warm up the two origins the first paint needs (the brand fonts
+         and the Tari connector) so neither starts a cold connection
+         when it is called for. -->
+    <link rel="preconnect" href="https://api.fontshare.com" />
+    <link rel="preconnect" href="https://universe.tari.mw" />
+    <link
+      rel="stylesheet"
+      href="https://api.fontshare.com/v2/css?f[]=space-grotesk@500,600,700&f[]=general-sans@400,500,600,700&display=swap"
+    />
+    <!-- Storage stand-ins, installed before anything else loads.
+         Doorlist opens inside sandboxed frames (the Muse shell above
+         all) where reading window.localStorage throws a SecurityError
+         and indexedDB.open throws the same way. The Tari connector's
+         WalletConnect add-on reads localStorage the moment it loads,
+         so in those frames it died before it could define itself and
+         every Connect wallet tap failed with "Cannot read properties
+         of undefined (reading 'create')"; its session storage then
+         hung on the thrown IndexedDB open. This script probes the
+         real APIs and, only where one is unusable, swaps in an in
+         memory stand-in for this page session: nothing is persisted,
+         but the wallet bridge (and the app's own small preferences)
+         work instead of crashing. On any normal browser tab every
+         probe passes and this script changes nothing. -->
+    <script>
+      (function () {
+        function MemoryStorage() {}
+        MemoryStorage.prototype.getItem = function (k) {
+          k = String(k);
+          return Object.prototype.hasOwnProperty.call(this, k) ? String(this[k]) : null;
+        };
+        MemoryStorage.prototype.setItem = function (k, v) { this[String(k)] = String(v); };
+        MemoryStorage.prototype.removeItem = function (k) { delete this[String(k)]; };
+        MemoryStorage.prototype.clear = function () {
+          var self = this;
+          Object.keys(self).forEach(function (k) { delete self[k]; });
+        };
+        MemoryStorage.prototype.key = function (i) {
+          var keys = Object.keys(this);
+          return i >= 0 && i < keys.length ? keys[i] : null;
+        };
+        Object.defineProperty(MemoryStorage.prototype, "length", {
+          get: function () { return Object.keys(this).length; },
+        });
+        ["localStorage", "sessionStorage"].forEach(function (name) {
+          var ok = false;
+          try {
+            var s = window[name];
+            s.setItem("__doorlist_probe__", "1");
+            s.removeItem("__doorlist_probe__");
+            ok = true;
+          } catch (e) { ok = false; }
+          if (!ok) {
+            try {
+              Object.defineProperty(window, name, {
+                value: new MemoryStorage(),
+                configurable: true,
+                writable: true,
+              });
+            } catch (e) { /* the broken storage stays; callers degrade */ }
+          }
+        });
+
+        // IndexedDB: the WalletConnect bridge keeps its session keys
+        // in IndexedDB through idb-keyval, which uses a narrow slice
+        // of the API: open (with onupgradeneeded creating one store),
+        // transactions, and store get / put / delete / clear /
+        // getAllKeys / openCursor. That slice is implemented here
+        // over an in memory map, only when the real open throws.
+        var idbOk = false;
+        try {
+          if (window.indexedDB) {
+            var probeReq = window.indexedDB.open("__doorlist_probe__");
+            if (probeReq) {
+              idbOk = true;
+              try { window.indexedDB.deleteDatabase("__doorlist_probe__"); } catch (e) {}
+            }
+          }
+        } catch (e) { idbOk = false; }
+        if (idbOk) return;
+
+        var databases = Object.create(null); // name -> { storeName: Map }
+        function makeRequest() {
+          return {
+            result: undefined, error: null, readyState: "pending",
+            onsuccess: null, onerror: null, oncomplete: null, onabort: null,
+            onupgradeneeded: null,
+          };
+        }
+        function succeed(req, result) {
+          setTimeout(function () {
+            req.readyState = "done";
+            req.result = result;
+            if (req.onsuccess) req.onsuccess({ target: req });
+          }, 0);
+        }
+        function makeStore(db, tx, storeName) {
+          if (!db[storeName]) db[storeName] = new Map();
+          var map = db[storeName];
+          function op(fn) {
+            var req = makeRequest();
+            var result;
+            try { result = fn(); } catch (e) {
+              setTimeout(function () {
+                req.readyState = "done";
+                req.error = e;
+                if (req.onerror) req.onerror({ target: req });
+                if (tx.onerror) tx.onerror({ target: tx });
+              }, 0);
+              return req;
+            }
+            succeed(req, result);
+            setTimeout(function () {
+              if (tx.oncomplete) tx.oncomplete({ target: tx });
+            }, 0);
+            return req;
+          }
+          return {
+            transaction: tx,
+            get: function (key) { return op(function () { return map.has(key) ? map.get(key) : undefined; }); },
+            put: function (value, key) { return op(function () { map.set(key, value); return key; }); },
+            add: function (value, key) { return op(function () { map.set(key, value); return key; }); },
+            delete: function (key) { return op(function () { map.delete(key); return undefined; }); },
+            clear: function () { return op(function () { map.clear(); return undefined; }); },
+            getAllKeys: function () { return op(function () { return Array.from(map.keys()); }); },
+            getAll: function () { return op(function () { return Array.from(map.values()); }); },
+            count: function () { return op(function () { return map.size; }); },
+            openCursor: function () {
+              var req = makeRequest();
+              var keys = Array.from(map.keys());
+              var idx = 0;
+              var step = function () {
+                if (idx >= keys.length) { succeed(req, null); return; }
+                var key = keys[idx];
+                var cursor = {
+                  key: key,
+                  value: map.get(key),
+                  continue: function () { idx += 1; step(); },
+                };
+                succeed(req, cursor);
+              };
+              step();
+              return req;
+            },
+          };
+        }
+        function makeDb(name) {
+          if (!databases[name]) databases[name] = Object.create(null);
+          var stores = databases[name];
+          return {
+            name: name,
+            version: 1,
+            objectStoreNames: {
+              contains: function (n) { return Object.prototype.hasOwnProperty.call(stores, n); },
+              get length() { return Object.keys(stores).length; },
+            },
+            createObjectStore: function (storeName) {
+              if (!stores[storeName]) stores[storeName] = new Map();
+              return {};
+            },
+            deleteObjectStore: function (storeName) { delete stores[storeName]; },
+            transaction: function (storeName) {
+              var tx = {
+                error: null, oncomplete: null, onerror: null, onabort: null,
+                objectStore: function (n) { return makeStore(stores, tx, n); },
+              };
+              return tx;
+            },
+            close: function () {},
+            onclose: null,
+            onversionchange: null,
+          };
+        }
+        var fakeIDB = {
+          open: function (name) {
+            var req = makeRequest();
+            var isNew = !databases[name];
+            var db = makeDb(name);
+            setTimeout(function () {
+              req.readyState = "done";
+              req.result = db;
+              if (isNew && req.onupgradeneeded) {
+                req.onupgradeneeded({ target: req, oldVersion: 0, newVersion: 1 });
+              }
+              if (req.onsuccess) req.onsuccess({ target: req });
+            }, 0);
+            return req;
+          },
+          deleteDatabase: function (name) {
+            var req = makeRequest();
+            delete databases[name];
+            succeed(req, undefined);
+            return req;
+          },
+          cmp: function (a, b) { return a < b ? -1 : a > b ? 1 : 0; },
+        };
+        try {
+          Object.defineProperty(window, "indexedDB", {
+            value: fakeIDB,
+            configurable: true,
+            writable: true,
+          });
+        } catch (e) { /* leave the broken IDB; the wallet flow degrades */ }
+      })();
+    </script>
+    <!-- WalletConnect for Sapient, switched on for the Tari connector
+         below, exactly as the connector's own header documents: set
+         window.TARI_WALLETCONNECT before the connector loads. With it
+         set, Doorlist opened as a plain web app (no wallet extension,
+         not inside Tari Universe) can still reach Sapient for Android:
+         the first wallet call shows a pairing code to scan on a
+         computer, or an Open Sapient button on a phone, and once the
+         member approves in Sapient every window.tari call travels over
+         WalletConnect. No project id is set, so the connector uses its
+         shared one. -->
+    <script>
+      window.TARI_WALLETCONNECT = { network: "mainnet" };
+    </script>
+    <!-- The Tari connector only matters when someone taps a wallet
+         button, so it loads deferred: a slow or unreachable
+         universe.tari.mw must never hold up the login gate. -->
+    <script defer src="https://universe.tari.mw/tari-connector.js"></script>
+    <script type="module" src="/client/src/main.tsx"></script>
+  </head>
+  <body>
+    <div id="root"></div>
+  </body>
+</html>

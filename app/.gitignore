@@ -1,0 +1,15 @@
+# Dependencies and build output
+node_modules/
+dist/
+# Local dev database (use Turso on Vercel; see .env.example)
+server/doorlist.db
+server/doorlist.db-shm
+server/doorlist.db-wal
+# Secrets
+.env
+# Decoded image assets (generated from the committed *.b64 text files by
+# `node scripts/restore-assets.mjs`, which runs before build and test)
+client/src/assets/*.webp
+client/src/assets/*.png
+public/assets/*.webp
+server/assets/*.png
