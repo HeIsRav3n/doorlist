@@ -249,16 +249,41 @@ export function selectEmailProvider(env: NodeJS.ProcessEnv = process.env): Email
 
 // Brevo's transactional API (POST /v3/smtp/email) has no Content-ID
 // field for attachments, so the cid: references in
-// buildVerificationEmail cannot be used as-is on that path. For
-// Brevo only, the logo and Soon are inlined in the HTML itself as
-// data URIs built from the same embedded base64 bytes Gmail and
-// Resend send as cid attachments, so the email looks identical and
-// the images still travel inside the message. Exported so the core
-// tests can prove the swap without sending a real email.
-export function inlineImagesForBrevo(html: string): string {
+// buildVerificationEmail cannot be used as-is on that path. The first
+// attempt inlined the logo and Soon as data URIs built from the
+// embedded base64 bytes — but Gmail strips data: URIs in HTML email,
+// so both images rendered blank in Gmail even though the code itself
+// arrived fine. Brevo's own guidance is hosted absolute image URLs
+// (Brevo re-hosts external img URLs on its own CDN), so for Brevo
+// only, the cid: references are swapped for the public URLs of the
+// same two files, served by this site itself from its Vite public
+// folder (public/logo-email.png and public/soon-email.png, copied to
+// dist root by the build). The base URL is configurable with
+// EMAIL_IMAGE_BASE_URL and defaults to the live Netlify site; a
+// trailing slash is stripped. Gmail SMTP and Resend keep their cid
+// attachments untouched — they worked in the Muse/Gmail flow.
+// Exported so the core tests can prove the swap without sending a
+// real email.
+export const EMAIL_IMAGE_BASE_URL_DEFAULT =
+  "https://doorlist-18kn.netlify.app";
+
+export function emailImageBaseUrl(
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  return (env.EMAIL_IMAGE_BASE_URL ?? EMAIL_IMAGE_BASE_URL_DEFAULT).replace(
+    /\/+$/,
+    "",
+  );
+}
+
+export function hostedImagesForBrevo(
+  html: string,
+  baseUrl: string = emailImageBaseUrl(),
+): string {
+  const base = baseUrl.replace(/\/+$/, "");
   return html
-    .replaceAll("cid:doorlist-logo", `data:image/png;base64,${LOGO_EMAIL_PNG_BASE64}`)
-    .replaceAll("cid:doorlist-soon", `data:image/png;base64,${SOON_EMAIL_PNG_BASE64}`);
+    .replaceAll("cid:doorlist-logo", `${base}/logo-email.png`)
+    .replaceAll("cid:doorlist-soon", `${base}/soon-email.png`);
 }
 
 // Sends the branded verification email immediately, with the
@@ -277,8 +302,9 @@ export function inlineImagesForBrevo(html: string): string {
 // returns 401 against this REST endpoint). The sender is verified
 // in Brevo by clicking the confirmation link Brevo sends to that
 // inbox; no domain and no Google App Password are needed. The
-// images ride as data URIs in the HTML (see inlineImagesForBrevo)
-// because Brevo has no Content-ID attachment field.
+// images ride as hosted absolute URLs in the HTML (see
+// hostedImagesForBrevo) because Brevo has no Content-ID attachment
+// field and Gmail strips data: URIs.
 // Gmail path: smtp.gmail.com on port 465 with a TLS connection, auth
 // is the Gmail address (GMAIL_USER, default EMAIL_FROM) plus a Google
 // App Password (GMAIL_APP_PASSWORD, a 16 character code made after
@@ -314,7 +340,7 @@ export async function sendVerificationEmail(
           sender: { email: from, name: "Doorlist" },
           to: [{ email }],
           subject: mail.subject,
-          htmlContent: inlineImagesForBrevo(mail.html),
+          htmlContent: hostedImagesForBrevo(mail.html),
           textContent: mail.text,
         }),
       });

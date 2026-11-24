@@ -17,7 +17,8 @@ import {
   hashEmailCode,
   hashSignInPin,
   holderGameStats,
-  inlineImagesForBrevo,
+  emailImageBaseUrl,
+  hostedImagesForBrevo,
   selectEmailProvider,
   sendVerificationEmail,
   sixDigitCode,
@@ -112,14 +113,47 @@ describe("email sender selection", () => {
     ).toBe("brevo");
   });
 
-  test("Brevo inlines the logo and Soon as data URIs and leaves no cid: behind", () => {
+  test("Brevo points the logo and Soon at hosted URLs and leaves no data: or cid: behind", () => {
     const mail = buildVerificationEmail("123456", 10);
-    const html = inlineImagesForBrevo(mail.html);
+    const html = hostedImagesForBrevo(mail.html);
     expect(html).toContain("123456");
     expect(html).toContain("Powered by Tari");
-    expect(html).toContain("data:image/png;base64,");
+    // Gmail strips data: URIs in HTML email, so Brevo must use hosted
+    // absolute URLs (Brevo re-hosts external img URLs on its own CDN).
+    expect(html).toContain(
+      "https://doorlist-18kn.netlify.app/logo-email.png",
+    );
+    expect(html).toContain(
+      "https://doorlist-18kn.netlify.app/soon-email.png",
+    );
+    expect(html).not.toContain("data:image");
     expect(html).not.toContain("cid:doorlist-logo");
     expect(html).not.toContain("cid:doorlist-soon");
+  });
+
+  test("Brevo image base URL honours EMAIL_IMAGE_BASE_URL and strips a trailing slash", () => {
+    expect(
+      emailImageBaseUrl({ EMAIL_IMAGE_BASE_URL: "https://example.test/" }),
+    ).toBe("https://example.test");
+    expect(emailImageBaseUrl({})).toBe(
+      "https://doorlist-18kn.netlify.app",
+    );
+    const mail = buildVerificationEmail("123456", 10);
+    expect(
+      hostedImagesForBrevo(mail.html, "https://example.test/"),
+    ).toContain("https://example.test/logo-email.png");
+  });
+
+  test("the hosted email images are the compressed pair, under 50 KB together", () => {
+    const logo = statSync(
+      new URL("../../public/logo-email.png", import.meta.url),
+    );
+    const soon = statSync(
+      new URL("../../public/soon-email.png", import.meta.url),
+    );
+    expect(logo.size).toBe(16785);
+    expect(soon.size).toBe(32905);
+    expect(logo.size + soon.size).toBeLessThan(50000);
   });
 
   test("Gmail SMTP wins when an app password is set, even with a Resend key", () => {

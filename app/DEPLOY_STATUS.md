@@ -1,5 +1,35 @@
 # Doorlist on Vercel — build status (2026-11-24)
 
+## Brevo email images — hosted URLs, not data URIs (2026-11-24 ~16:42 CST)
+
+Live test to hanuelkija@gmail.com via Brevo succeeded, but the logo
+and Soon did not show in Gmail: the Brevo path inlined them as
+`data:image/png;base64,...` URIs and Gmail strips data: URIs in HTML
+email. Fix (this commit): the two files are now served by the site
+itself from its Vite public folder (`public/logo-email.png`,
+`public/soon-email.png` — 128x128 / 208x307, 16,785 + 32,905 =
+49,690 bytes) and the Brevo path only (`hostedImagesForBrevo` in
+`server/actions-ported.ts`) swaps `cid:doorlist-logo` /
+`cid:doorlist-soon` for hosted absolute URLs
+(`EMAIL_IMAGE_BASE_URL`, default
+`https://doorlist-18kn.netlify.app`). Gmail SMTP and Resend keep
+their cid attachments unchanged. Note: Vite's root here is this
+folder (index.html lives here), so the public folder is `./public/`,
+not `client/public/` — files there land at dist root and are served
+at `/logo-email.png` and `/soon-email.png`. The public PNGs are
+decoded on every build from their committed `.b64` text copies by
+`scripts/restore-assets.mjs` (assetDirs now includes `public`), and
+`public/*.png` is gitignored like every other decoded asset — a
+fresh checkout has only the `.b64` files, same as server/assets.
+Verified locally: tests pass, typecheck clean, build passes, dist
+contains both PNGs at root, local preview serves them 200
+image/png, bundled function with a fake Brevo key fails at Brevo
+("Key not found"). Live: unverified until Netlify builds this push
+— after it lands, re-test requestEmailCode once to
+hanuelkija@gmail.com and check the logo and Soon render in Gmail.
+No real email was sent by this change. The Gmail profile picture is
+a separate Google account issue and was not touched.
+
 ## What is done and verified locally
 
 Port of the Muse Doorlist app (v39) to a standard Vite + Vercel serverless

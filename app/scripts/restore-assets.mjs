@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const assetDirs = [
   "client/src/assets",
+  "public",
   "public/assets",
   "server/assets",
 ];

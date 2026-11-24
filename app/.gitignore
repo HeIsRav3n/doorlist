@@ -11,5 +11,6 @@ server/doorlist.db-wal
 # `node scripts/restore-assets.mjs`, which runs before build and test)
 client/src/assets/*.webp
 client/src/assets/*.png
+public/*.png
 public/assets/*.webp
 server/assets/*.png

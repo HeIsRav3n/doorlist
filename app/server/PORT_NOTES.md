@@ -77,7 +77,18 @@ New flow:
   sign-in from unfamiliar browsers); Resend's free test sender can
   only mail the Resend account owner's own address. The images are
   embedded as base64 in `server/email-assets.ts`, not read from
-  disk at send time.
+  disk at send time — Gmail and Resend send them as cid attachments
+  from those bytes. Brevo cannot use cid: and Gmail strips data:
+  URIs, so the Brevo path instead points at hosted absolute URLs
+  (`hostedImagesForBrevo` in `server/actions-ported.ts`):
+  `EMAIL_IMAGE_BASE_URL` (default
+  `https://doorlist-18kn.netlify.app`) + `/logo-email.png` and
+  `/soon-email.png`, served by this site from its Vite public folder
+  (`public/logo-email.png`, `public/soon-email.png` — 128x128 and
+  208x307, 49,690 bytes together). The public PNGs are decoded on
+  every build from their committed `.b64` text copies by
+  `scripts/restore-assets.mjs` (the push tooling only handles UTF-8
+  text, so the decoded files are gitignored like every other asset).
 - If neither sender is configured, `requestEmailCode` refuses with
   `Email is not configured yet` **before creating any row**, and the
   client receives `{ ok: false, error: "Email is not configured yet" }`.
