@@ -8,7 +8,7 @@
 //
 // No @netlify/functions dependency: the handler and config are typed
 // structurally so the function bundles with plain esbuild and no extra
-// package. Env vars (TURSO_*, RESEND_API_KEY, EMAIL_FROM, GMAIL_USER,
+// package. Env vars (TURSO_*, BREVO_API_KEY, RESEND_API_KEY, EMAIL_FROM, GMAIL_USER,
 // GMAIL_APP_PASSWORD) are read from process.env, which Netlify
 // populates from the site settings.
 import { dispatchAction } from "../../server/dispatch";

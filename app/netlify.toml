@@ -10,8 +10,9 @@
 # code directory is read-only. Without Turso that database is per-instance
 # and ephemeral: signups and tickets made on the live site do not survive
 # a new function instance. Set TURSO_DATABASE_URL + TURSO_AUTH_TOKEN for a
-# persistent database, and GMAIL_USER + GMAIL_APP_PASSWORD (+ EMAIL_FROM)
-# for email codes, with RESEND_API_KEY as the fallback sender.
+# persistent database, and BREVO_API_KEY (+ EMAIL_FROM) for email
+# codes, with GMAIL_USER + GMAIL_APP_PASSWORD, then RESEND_API_KEY,
+# as the fallback senders.
 
 [build]
   base = "."

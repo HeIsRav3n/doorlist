@@ -53,15 +53,21 @@ export function walletPriceOf(priceTari: number): number {
 // shown in the app UI. Delivery on this deployment: requestEmailCode
 // sends the finished branded email built by buildVerificationEmail
 // below (Doorlist logo and wordmark, Soon the mascot beside them, the
-// tagline, the code and Powered by Tari) immediately through Gmail
-// SMTP, from EMAIL_FROM (default officialdoorlist@gmail.com). Gmail
-// is the sender because Resend's free test sender can only mail the
-// account owner's own address, and the user has no verified domain
-// of their own. Resend stays as the fallback when no Gmail app
-// password is set. If neither sender is configured the request is
-// refused and no code is created. fetchPendingEmailCode always refuses: there is no Muse
+// tagline, the code and Powered by Tari) immediately through Brevo's
+// HTTPS API, from EMAIL_FROM (default officialdoorlist@gmail.com).
+// Brevo is the sender because its free tier (300 emails/day) needs
+// no verified domain and no Google App Password: the sender address
+// is verified by clicking a link Brevo sends to that inbox, and it
+// can mail any recipient. Resend's free test sender can only mail
+// the account owner's own address, and Gmail SMTP needs a Google
+// App Password that is currently blocked (Google only offers a
+// passkey for officialdoorlist@gmail.com, which the user did not
+// set, and rejects sign-in from unfamiliar browsers). Gmail and
+// Resend stay as fallbacks, in that order, when no Brevo key is
+// set. If no sender is configured the request is refused and no
+// code is created. fetchPendingEmailCode always refuses: there is no Muse
 // agent on this deployment to fetch a code, so the plain code never
-// leaves the server except inside the email Resend sends to the
+// leaves the server except inside the email Brevo sends to the
 // member's own address.
 export async function hashEmailCode(email: string, value: string): Promise<string> {
   const data = new TextEncoder().encode(`${email}:${value}`);
@@ -106,8 +112,9 @@ export function dropPendingEmailCode(email: string): void {
 }
 
 // The branded verification email. requestEmailCode sends exactly this
-// through Gmail SMTP, or through Resend when no Gmail app password
-// is set, from EMAIL_FROM (default officialdoorlist@gmail.com):
+// through Brevo's HTTPS API, or through Gmail SMTP when no Brevo key
+// is set, or through Resend as the last fallback, from EMAIL_FROM
+// (default officialdoorlist@gmail.com):
 // the HTML as the body, with two inline images attached: the
 // Doorlist logo (the PNG at client/src/assets/logo-email.png, sent
 // with Content ID doorlist-logo, which is the src the HTML points
@@ -224,18 +231,34 @@ export function buildVerificationEmail(
   return { subject, text, html };
 }
 
-// Email sender selection. Gmail SMTP is first: it sends from the
-// user's own Gmail address (officialdoorlist@gmail.com) to any
-// recipient, which Resend's free test sender cannot do, it only
-// mails the Resend account owner's own address. Resend stays as
-// the fallback when no Gmail app password is set. Exported so the
-// core tests can prove the selection without sending a real email.
-export type EmailProvider = "gmail" | "resend" | "none";
+// Email sender selection. Brevo is first: its free tier needs no
+// verified domain and no Google App Password, and it can mail any
+// recipient from the user's own Gmail address
+// (officialdoorlist@gmail.com). Gmail SMTP is next, then Resend as
+// the last fallback (its free test sender can only mail the Resend
+// account owner's own address). Exported so the core tests can
+// prove the selection without sending a real email.
+export type EmailProvider = "brevo" | "gmail" | "resend" | "none";
 
 export function selectEmailProvider(env: NodeJS.ProcessEnv = process.env): EmailProvider {
+  if (env.BREVO_API_KEY) return "brevo";
   if (env.GMAIL_APP_PASSWORD) return "gmail";
   if (env.RESEND_API_KEY) return "resend";
   return "none";
+}
+
+// Brevo's transactional API (POST /v3/smtp/email) has no Content-ID
+// field for attachments, so the cid: references in
+// buildVerificationEmail cannot be used as-is on that path. For
+// Brevo only, the logo and Soon are inlined in the HTML itself as
+// data URIs built from the same embedded base64 bytes Gmail and
+// Resend send as cid attachments, so the email looks identical and
+// the images still travel inside the message. Exported so the core
+// tests can prove the swap without sending a real email.
+export function inlineImagesForBrevo(html: string): string {
+  return html
+    .replaceAll("cid:doorlist-logo", `data:image/png;base64,${LOGO_EMAIL_PNG_BASE64}`)
+    .replaceAll("cid:doorlist-soon", `data:image/png;base64,${SOON_EMAIL_PNG_BASE64}`);
 }
 
 // Sends the branded verification email immediately, with the
@@ -248,12 +271,20 @@ export function selectEmailProvider(env: NodeJS.ProcessEnv = process.env): Email
 // /var/task/server/assets/, so no runtime file path matched and
 // requestEmailCode failed with ENOENT. Embedded bytes travel inside the
 // bundle on every host, so there is no path to get wrong.
+// Brevo path: POST https://api.brevo.com/v3/smtp/email with an
+// `api-key` header carrying BREVO_API_KEY (the v3 API key from
+// Brevo Settings -> API keys, NOT the SMTP key — the SMTP key
+// returns 401 against this REST endpoint). The sender is verified
+// in Brevo by clicking the confirmation link Brevo sends to that
+// inbox; no domain and no Google App Password are needed. The
+// images ride as data URIs in the HTML (see inlineImagesForBrevo)
+// because Brevo has no Content-ID attachment field.
 // Gmail path: smtp.gmail.com on port 465 with a TLS connection, auth
 // is the Gmail address (GMAIL_USER, default EMAIL_FROM) plus a Google
 // App Password (GMAIL_APP_PASSWORD, a 16 character code made after
 // turning on 2 step verification on that Google account). The app
 // password is never written to code or to the repo; it lives only as
-// a Netlify environment variable. Throws when neither sender is
+// a Netlify environment variable. Throws when no sender is
 // configured, so the caller can refuse the request instead of
 // creating a code nobody can receive.
 export async function sendVerificationEmail(
@@ -266,6 +297,43 @@ export async function sendVerificationEmail(
   const logo = Buffer.from(LOGO_EMAIL_PNG_BASE64, "base64");
   const soon = Buffer.from(SOON_EMAIL_PNG_BASE64, "base64");
   const provider = selectEmailProvider();
+  if (provider === "brevo") {
+    const apiKey = process.env.BREVO_API_KEY as string;
+    try {
+      const res = await fetch("https://api.brevo.com/v3/smtp/email", {
+        method: "POST",
+        headers: {
+          accept: "application/json",
+          "content-type": "application/json",
+          "api-key": apiKey,
+        },
+        // Brevo is an HTTPS API, not a local socket: bound the wait
+        // so a stalled network can never hang the signup request.
+        signal: AbortSignal.timeout(15_000),
+        body: JSON.stringify({
+          sender: { email: from, name: "Doorlist" },
+          to: [{ email }],
+          subject: mail.subject,
+          htmlContent: inlineImagesForBrevo(mail.html),
+          textContent: mail.text,
+        }),
+      });
+      if (!res.ok) {
+        let detail = `Brevo returned ${res.status}`;
+        try {
+          const body = (await res.json()) as { message?: string };
+          if (body?.message) detail = body.message;
+        } catch {
+          // Keep the status line above when Brevo sends no JSON body.
+        }
+        throw new Error(detail);
+      }
+    } catch (e) {
+      const message = e instanceof Error ? e.message : "Brevo send failed";
+      throw new Error(`Could not send the verification email: ${message}`);
+    }
+    return;
+  }
   if (provider === "gmail") {
     const user = process.env.GMAIL_USER ?? from;
     const transporter = nodemailer.createTransport({

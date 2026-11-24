@@ -59,23 +59,30 @@ New flow:
 - `requestEmailCode` generates the code, stores **only its SHA-256
   hash** (10 minute expiry, 5 tries, single use — unchanged), then
   **sends the branded email built by `buildVerificationEmail`
-  immediately through Gmail SMTP** (`sendVerificationEmail` in
-  `server/actions-ported.ts`), from `EMAIL_FROM` (default
+  immediately through Brevo's HTTPS API** (`sendVerificationEmail`
+  in `server/actions-ported.ts`), from `EMAIL_FROM` (default
   `officialdoorlist@gmail.com`), with `logo-email.png` and
-  `soon-email.png` attached inline as `cid:doorlist-logo` /
-  `cid:doorlist-soon`. Gmail SMTP (smtp.gmail.com:465, auth is
-  `GMAIL_USER` plus a Google App Password in `GMAIL_APP_PASSWORD`)
-  is first because Resend's free test sender can only mail the
-  Resend account owner's own address, and the user has no verified
-  domain of their own. Resend (`RESEND_API_KEY`) stays as the
-  fallback when no Gmail app password is set. The images are
+  `soon-email.png` inlined in the HTML as data URIs built from the
+  same embedded base64 bytes (Brevo's API has no Content-ID
+  attachment field, so the cid: references Gmail/Resend use cannot
+  be sent as-is on that path). Brevo (free tier, 300 emails/day) is
+  first because it needs no verified domain and no Google App
+  Password: the sender address is verified by clicking the
+  confirmation link Brevo sends to that inbox, and it can mail any
+  recipient. Gmail SMTP (`GMAIL_USER` plus a Google App Password in
+  `GMAIL_APP_PASSWORD`) is the fallback when no Brevo key is set,
+  then Resend (`RESEND_API_KEY`) as the last fallback. Gmail is
+  currently blocked for this user (Google only offers a passkey for
+  officialdoorlist@gmail.com, which they did not set, and rejects
+  sign-in from unfamiliar browsers); Resend's free test sender can
+  only mail the Resend account owner's own address. The images are
   embedded as base64 in `server/email-assets.ts`, not read from
   disk at send time.
 - If neither sender is configured, `requestEmailCode` refuses with
   `Email is not configured yet` **before creating any row**, and the
   client receives `{ ok: false, error: "Email is not configured yet" }`.
   The code is never returned to the client in any case.
-- If the Gmail or Resend send fails, the verification row is deleted again, so
+- If the Brevo, Gmail or Resend send fails, the verification row is deleted again, so
   no code the member never received is left waiting; the member just
   asks for a fresh code.
 - `fetchPendingEmailCode` **always refuses** with an error, for every

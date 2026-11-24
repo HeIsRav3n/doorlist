@@ -17,6 +17,7 @@ import {
   hashEmailCode,
   hashSignInPin,
   holderGameStats,
+  inlineImagesForBrevo,
   selectEmailProvider,
   sendVerificationEmail,
   sixDigitCode,
@@ -92,6 +93,35 @@ describe("email verification codes", () => {
 });
 
 describe("email sender selection", () => {
+  test("Brevo wins when a Brevo key is set, even with Gmail and Resend keys", () => {
+    expect(
+      selectEmailProvider({
+        BREVO_API_KEY: "xkeysib-fake",
+        GMAIL_APP_PASSWORD: "abcd efgh ijkl mnop",
+        RESEND_API_KEY: "re_test",
+      }),
+    ).toBe("brevo");
+  });
+
+  test("Brevo wins over Gmail alone", () => {
+    expect(
+      selectEmailProvider({
+        BREVO_API_KEY: "xkeysib-fake",
+        GMAIL_APP_PASSWORD: "abcd efgh ijkl mnop",
+      }),
+    ).toBe("brevo");
+  });
+
+  test("Brevo inlines the logo and Soon as data URIs and leaves no cid: behind", () => {
+    const mail = buildVerificationEmail("123456", 10);
+    const html = inlineImagesForBrevo(mail.html);
+    expect(html).toContain("123456");
+    expect(html).toContain("Powered by Tari");
+    expect(html).toContain("data:image/png;base64,");
+    expect(html).not.toContain("cid:doorlist-logo");
+    expect(html).not.toContain("cid:doorlist-soon");
+  });
+
   test("Gmail SMTP wins when an app password is set, even with a Resend key", () => {
     expect(
       selectEmailProvider({
@@ -101,19 +131,21 @@ describe("email sender selection", () => {
     ).toBe("gmail");
   });
 
-  test("Resend is the fallback when no Gmail app password is set", () => {
+  test("Resend is the fallback when no Brevo key or Gmail app password is set", () => {
     expect(selectEmailProvider({ RESEND_API_KEY: "re_test" })).toBe(
       "resend",
     );
   });
 
-  test("no sender is configured when neither key is set", () => {
+  test("no sender is configured when no key is set", () => {
     expect(selectEmailProvider({})).toBe("none");
   });
 
   test("sending with no sender configured refuses before creating anything", async () => {
+    const savedBrevo = process.env.BREVO_API_KEY;
     const savedGmail = process.env.GMAIL_APP_PASSWORD;
     const savedResend = process.env.RESEND_API_KEY;
+    delete process.env.BREVO_API_KEY;
     delete process.env.GMAIL_APP_PASSWORD;
     delete process.env.RESEND_API_KEY;
     try {
@@ -121,6 +153,9 @@ describe("email sender selection", () => {
         sendVerificationEmail("nobody@example.com", "123456", 10),
       ).rejects.toThrow("Email is not configured yet");
     } finally {
+      if (savedBrevo !== undefined) {
+        process.env.BREVO_API_KEY = savedBrevo;
+      }
       if (savedGmail !== undefined) {
         process.env.GMAIL_APP_PASSWORD = savedGmail;
       }
@@ -129,6 +164,32 @@ describe("email sender selection", () => {
       }
     }
   });
+
+  test("sending with a fake Brevo key fails at Brevo, not at the images", async () => {
+    const savedBrevo = process.env.BREVO_API_KEY;
+    const savedGmail = process.env.GMAIL_APP_PASSWORD;
+    const savedResend = process.env.RESEND_API_KEY;
+    process.env.BREVO_API_KEY = "xkeysib-fake-key-for-tests-only";
+    delete process.env.GMAIL_APP_PASSWORD;
+    delete process.env.RESEND_API_KEY;
+    try {
+      await expect(
+        sendVerificationEmail("nobody@example.com", "123456", 10),
+      ).rejects.toThrow("Could not send the verification email");
+    } finally {
+      if (savedBrevo !== undefined) {
+        process.env.BREVO_API_KEY = savedBrevo;
+      } else {
+        delete process.env.BREVO_API_KEY;
+      }
+      if (savedGmail !== undefined) {
+        process.env.GMAIL_APP_PASSWORD = savedGmail;
+      }
+      if (savedResend !== undefined) {
+        process.env.RESEND_API_KEY = savedResend;
+      }
+    }
+  }, 20_000);
 });
 
 describe("verification email template", () => {

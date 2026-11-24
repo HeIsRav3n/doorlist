@@ -288,3 +288,54 @@ Env vars needed on Netlify (in addition to Turso):
 verification on officialdoorlist@gmail.com), `EMAIL_FROM`
 (officialdoorlist@gmail.com). `RESEND_API_KEY` can stay set as the
 fallback, or be removed.
+
+## Brevo email (replaces Gmail SMTP as the sender) — 2026-11-24 ~16:10 CST
+
+Gmail SMTP is blocked for this user: Google only offers a passkey
+for officialdoorlist@gmail.com (the user did not set one) and
+rejects sign-in from unfamiliar browsers, so no Google App Password
+can be created. Resend's free test sender can only mail
+ravnnft@gmail.com. Brevo's free tier (300 emails/day) needs no
+verified domain and no App Password: the sender address is verified
+by clicking the confirmation link Brevo sends to that inbox, and it
+can mail any recipient over HTTPS (POST
+https://api.brevo.com/v3/smtp/email), so no SMTP ports are involved.
+
+What changed (`server/actions-ported.ts`):
+- `selectEmailProvider` is now Brevo first (`BREVO_API_KEY` set),
+  then Gmail (`GMAIL_APP_PASSWORD`), then Resend (`RESEND_API_KEY`),
+  then "none". Gmail and Resend paths are unchanged fallbacks.
+- Brevo send: `api-key` header with the v3 API key from Brevo
+  Settings -> API keys (NOT the SMTP key — that returns 401 against
+  this REST endpoint), body `{ sender: { email: EMAIL_FROM, name:
+  "Doorlist" }, to: [{ email }], subject, htmlContent, textContent }`,
+  15s fetch timeout. Brevo has no Content-ID attachment field, so
+  the logo and Soon ride in the HTML as data URIs built from the
+  same embedded base64 bytes (`inlineImagesForBrevo`, exported for
+  tests); Gmail/Resend keep their cid attachments. Branded template,
+  code rules (hash only, 10 min / 5 tries / single use) unchanged.
+- `.env.example`, `netlify.toml` comment, `netlify/functions/actions.mts`
+  comment and `server/PORT_NOTES.md` updated.
+
+Verified locally:
+- `npm test` 33/33 pass (29 + 4 new: Brevo wins over Gmail+Resend,
+  Brevo wins over Gmail, Brevo inlines both images as data URIs with
+  no cid: left, fake Brevo key fails at Brevo with "Could not send
+  the verification email").
+- `npx tsc --noEmit` clean, `npm run build` passes.
+- esbuild Netlify function bundle invoked with real requests and a
+  fake Brevo key: getHealth ok (database ok, indexer 0.56.0, epoch
+  39384), requestEmailCode fails at Brevo ("Key not found", Brevo's
+  401 message), not ENOENT and not "Email is not configured yet" —
+  proving the Brevo path is selected and the images load.
+
+Env vars needed on Netlify (site doorlist-18kn):
+`BREVO_API_KEY` (new — v3 API key, created in Brevo after verifying
+officialdoorlist@gmail.com as the sender), `EMAIL_FROM`
+(officialdoorlist@gmail.com). `GMAIL_APP_PASSWORD` / `RESEND_API_KEY`
+can stay set as fallbacks, or be removed. No Brevo account was
+created by this agent and no real email was sent — that is the
+parent/user's step: create a free Brevo account, add
+officialdoorlist@gmail.com as a sender, click the confirmation link
+in that inbox, copy the v3 API key into Netlify, redeploy, then test
+requestEmailCode once to hanuelkija@gmail.com.
