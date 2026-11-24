@@ -193,3 +193,24 @@ function bundle invoked with real requests: getHealth ok, no-key
 requestEmailCode refuses "Email is not configured yet" (not ENOENT),
 fake-key requestEmailCode fails at Resend ("API key is invalid", not
 ENOENT) — proving the images load from the bundle.
+
+GitHub push: HeIsRav3n/doorlist `app/`, commit
+c3f5ff3a81f84513dcc382942d2779ddcb6b39be ("Fix Netlify email ENOENT:
+embed logo and Soon PNGs in server/email-assets.ts", 2026-11-24
+21:10:43Z), verified head of main; `app/server/email-assets.ts`
+confirmed present on GitHub. Template root untouched.
+
+Live verification — STILL FAILING as of 21:23 CST, ~13 minutes after
+the push: `requestEmailCode` on https://doorlist-18kn.netlify.app/
+still returns the same ENOENT for
+`/var/task/netlify/functions/assets/logo-email.png` (checked at 21:13,
+21:18 and 21:23 CST; getHealth still ok). The fix is in the repo and
+verified in the bundled function locally, so the live site is still
+serving the pre-fix deploy — either Netlify has not auto-deployed the
+push, the build failed, or auto-publish is stopped for this site.
+This agent has no Netlify browser/connector access, so the deploy
+status could not be checked. Next step for the parent: open the
+Netlify deploys page for doorlist-18kn, check whether a deploy for
+c3f5ff3a exists / failed, and trigger a redeploy if needed; then
+re-test requestEmailCode once (a success sends one real code email to
+hanuelkija@gmail.com — do not verify or consume the code).
