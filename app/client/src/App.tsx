@@ -175,8 +175,8 @@ export function App() {
             <AnimatedLogo size={48} />
             <div className="min-w-0">
               <Wordmark size={27} />
-              <p className="mt-0.5 max-w-[36vw] truncate text-xs text-[var(--dim)] sm:max-w-56">
-                {profile ? `@${profile.handle}` : ""}
+              <p className="mt-0.5 truncate text-xs text-[var(--dim)]">
+                Find it. Book it. Walk in.
               </p>
             </div>
           </div>
@@ -2250,7 +2250,7 @@ function LiveFeed() {
             </div>
             <h4 className="mt-4 text-sm font-bold">Templates published on mainnet</h4>
             <div className="mt-2 divide-y divide-[var(--border)]">
-              {feed.templates.slice(0, 6).map((t) => (
+              {feed.templates.slice(0, 3).map((t) => (
                 <div key={t.address} className="flex flex-col gap-0.5 py-2 min-[560px]:flex-row min-[560px]:items-baseline min-[560px]:justify-between min-[560px]:gap-3">
                   <p className="min-w-0 truncate text-sm font-semibold">{t.name}</p>
                   <p className="font-mono text-[11px] break-all text-[var(--dim)] min-[560px]:shrink-0 min-[560px]:text-xs min-[560px]:break-normal">template_{shortAddr(t.address)} · epoch {t.epoch}</p>
@@ -2260,12 +2260,12 @@ function LiveFeed() {
             </div>
             <h4 className="mt-4 text-sm font-bold">Recent transactions</h4>
             <div className="mt-2 space-y-1.5">
-              {feed.recent.slice(0, 6).map((tx) => (
-                <p key={tx.id} className="truncate rounded-xl bg-[var(--surface-2)] px-3 py-2 font-mono text-xs"><strong>{tx.outcome}</strong> · {tx.id.slice(0, 16)}… · fee {tx.fees} µT</p>
+              {feed.recent.slice(0, 3).map((tx) => (
+                <p key={tx.id} className="truncate rounded-xl bg-[var(--surface-2)] px-3 py-2 font-mono text-xs"><strong>{tx.outcome}</strong> · {shortAddr(tx.id)} · fee {tx.fees} µT</p>
               ))}
               {feed.recent.length === 0 && <p className="text-sm text-[var(--dim)]">No recent transactions returned right now.</p>}
             </div>
-            <p className="mt-3 text-xs text-[var(--dim)]">Checked {fmtTime(feed.checkedAt)} · {fmtDate(feed.checkedAt)}. Source: Tari Ootle mainnet indexer at indexer-a.ootle.tari.com.</p>
+            <p className="mt-3 text-xs text-[var(--dim)]">Checked {fmtTime(feed.checkedAt)} · {fmtDate(feed.checkedAt)}.</p>
           </>
         )}
         {feedQ.isError && <p className="mt-3 text-sm font-medium text-[var(--accent)]">The indexer read failed. Tap Refresh to retry.</p>}
@@ -5055,8 +5055,6 @@ type TariBalance = {
    that address only, so they are shown only alongside it. */
 const DOORLIST_TEMPLATE_ADDRESS =
   "template_f591690c285518baa387e7a92a0a606aeda279b932fa95fdf8cc4f6500fe2dee";
-const DOORLIST_PUBLISH_TX =
-  "4b5a5e44135458ed0b1439280d99be9f32d9409a4e1024f9be700b2d6dc66029";
 const DOORLIST_PUBLISH_FEE = "3,085,988 uT (3.086 TARI)";
 const DOORLIST_PUBLISH_EPOCH = 13380;
 const DOORLIST_TEMPLATE_INDEXER_URL =
@@ -5329,6 +5327,18 @@ function TariTab() {
   const [createMsg, setCreateMsg] = useState("");
   const [createdComponent, setCreatedComponent] = useState("");
   const [createdTx, setCreatedTx] = useState("");
+  const [copiedAddr, setCopiedAddr] = useState("");
+  const shortAddr = (a: string) =>
+    a.length > 20 ? `${a.slice(0, 10)}…${a.slice(-6)}` : a;
+  const copyAddr = async (a: string) => {
+    try {
+      await navigator.clipboard.writeText(a);
+      setCopiedAddr(a);
+      window.setTimeout(() => setCopiedAddr(""), 2000);
+    } catch {
+      /* Clipboard unavailable; the truncated address is still shown. */
+    }
+  };
 
   const substateLookup = useMutation({
     mutationFn: async () => await api.lookupSubstate({ network: net, substateId: substateId.trim() }),
@@ -5538,43 +5548,27 @@ function TariTab() {
       <SectionTitle>Doorlist template on Esmeralda</SectionTitle>
       <div className="dl-zoom rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-4">
         <div className="space-y-1.5 text-sm">
-          <p>
-            Template address:{" "}
-            <span className="break-all font-semibold">{templateAddress}</span>
+          <p className="flex flex-wrap items-center gap-2">
+            <span>
+              Template:{" "}
+              <span className="font-mono font-semibold">{shortAddr(templateAddress)}</span>
+            </span>
+            <button
+              type="button"
+              aria-label="Copy template address"
+              onClick={() => void copyAddr(templateAddress)}
+              className="rounded-full border border-[var(--border)] px-2.5 py-1 text-xs font-bold"
+            >
+              {copiedAddr === templateAddress ? "Copied" : "Copy"}
+            </button>
           </p>
           <p>
             Network: <span className="font-semibold">Esmeralda</span>
           </p>
-          {templateAddress === DOORLIST_TEMPLATE_ADDRESS && (
-            <>
-              <p>
-                Publish transaction:{" "}
-                <span className="break-all font-semibold">{DOORLIST_PUBLISH_TX}</span>
-              </p>
-              <p>
-                Publish fee:{" "}
-                <span className="font-semibold">{DOORLIST_PUBLISH_FEE}</span>
-              </p>
-              <p>
-                Published at epoch:{" "}
-                <span className="font-semibold">{DOORLIST_PUBLISH_EPOCH}</span>
-              </p>
-              <p>
-                <a
-                  href={DOORLIST_TEMPLATE_INDEXER_URL}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="font-bold underline"
-                >
-                  View the template on the Esmeralda indexer
-                </a>
-              </p>
-            </>
-          )}
           <p>
             On-chain event:{" "}
             {componentAddress ? (
-              <span className="break-all font-semibold">{componentAddress}</span>
+              <span className="font-mono font-semibold">{shortAddr(componentAddress)}</span>
             ) : (
               <span className="font-semibold">No on-chain event yet</span>
             )}
@@ -5582,14 +5576,30 @@ function TariTab() {
           {createdTx && (
             <p>
               Demo event transaction:{" "}
-              <span className="break-all font-semibold">{createdTx}</span>
+              <span className="font-mono font-semibold">{shortAddr(createdTx)}</span>
             </p>
           )}
+          {templateAddress === DOORLIST_TEMPLATE_ADDRESS && (
+            <p className="text-[var(--dim)]">
+              Published at epoch {DOORLIST_PUBLISH_EPOCH} · fee{" "}
+              {DOORLIST_PUBLISH_FEE}
+            </p>
+          )}
+          <p>
+            <a
+              href={DOORLIST_TEMPLATE_INDEXER_URL}
+              target="_blank"
+              rel="noreferrer"
+              className="font-bold underline"
+            >
+              View on indexer
+            </a>
+          </p>
         </div>
         <p className="mt-3 text-sm leading-relaxed text-[var(--dim)]">
           {componentAddress
-            ? "An on-chain event component exists, so tickets bought through it settle on chain."
-            : "The template is published on Esmeralda. Tickets settle on chain only once an on-chain event component exists and a ticket is bought through it. Until then, tickets are app records."}
+            ? "Tickets bought through it settle on chain."
+            : "Tickets settle on chain once an on-chain event exists. Until then, tickets are app records."}
         </p>
         {walletConnected && !componentAddress && (
           <button
@@ -5620,39 +5630,42 @@ function TariTab() {
           {(indexerQ.data?.networks ?? []).map((n) => (
             <div key={n.network} className="rounded-2xl border border-[var(--border)] p-3">
               <p className="font-display text-base font-bold">{n.network === "mainnet" ? "Mainnet" : "Esmeralda"}</p>
-              <p className="mt-1 break-all text-xs text-[var(--dim)]">{n.baseUrl}</p>
-              {n.ok ? (<p className="mt-2 text-sm">Status live. Version {n.version}. Network byte {n.networkByte ?? "unknown"}. Current epoch {n.currentEpoch ?? "unknown"}.</p>) : (<p className="mt-2 text-sm" style={{ color: "var(--accent)" }}>Unreachable right now. {n.error}</p>)}
+              {n.ok ? (<p className="mt-2 text-sm">Live · epoch {n.currentEpoch ?? "unknown"}</p>) : (<p className="mt-2 text-sm" style={{ color: "var(--accent)" }}>Unreachable right now. {n.error}</p>)}
             </div>
           ))}
         </div>
-        <p className="mt-3 text-xs leading-relaxed text-[var(--dim)]">Read live from the Tari indexers. Mainnet is indexer-a.ootle.tari.com and Esmeralda is ootle-indexer-a.tari.com.</p>
-        <div className="mt-4 space-y-2 border-t border-[var(--border)] pt-3">
+      </div>
+
+      <SectionTitle>Sapient wallet</SectionTitle>
+      <div className="dl-zoom rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-4">
+        <p className="text-sm leading-relaxed">Sapient is the free Tari wallet. Connect it here to pay with Tari, then link it in your profile for 25% off wallet paid tickets.</p>
+        <div className="mt-3 flex flex-wrap gap-2">
+          <button type="button" aria-label="Check Sapient wallet status" onClick={refreshWallet} className="rounded-full border border-[var(--border)] px-4 py-2 text-sm font-bold">Check wallet</button>
+          <button type="button" aria-label="Connect wallet" onClick={connectWallet} className="rounded-full px-4 py-2 text-sm font-bold" style={{ background: "var(--plum)", color: "#f6f1e7" }}>Connect wallet</button>
+        </div>
+        {walletMsg && <p className="mt-3 rounded-2xl bg-[var(--surface-2)] px-3 py-2 text-sm leading-relaxed" role="status">{walletMsg}</p>}
+        {accounts.length > 0 && <p className="mt-2 text-sm">Accounts: {accounts.map(shortAddr).join(", ")}</p>}
+        {walletNetwork && <p className="mt-1 text-sm">Network: {walletNetwork}</p>}
+        {walletAddress && <p className="mt-1 text-sm">Wallet address: {shortAddr(walletAddress)}</p>}
+        {balances && <pre className="mt-2 max-h-40 overflow-auto rounded-2xl bg-[var(--surface-2)] p-3 text-xs whitespace-pre-wrap">Balances. {balances}</pre>}
+        {caps && <pre className="mt-2 max-h-40 overflow-auto rounded-2xl bg-[var(--surface-2)] p-3 text-xs whitespace-pre-wrap">Wallet features. {caps}</pre>}
+        
+      </div>
+
+      <details className="dl-zoom mt-6 rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-4">
+        <summary className="cursor-pointer text-sm font-bold">
+          Advanced lookup
+        </summary>
+        <div className="mt-3 space-y-2">
           <div className="flex flex-wrap gap-2">
             <select aria-label="Network for indexer lookups" value={net} onChange={(e) => setNet(e.target.value as "mainnet" | "esmeralda")} className="rounded-full border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm"><option value="mainnet">Mainnet</option><option value="esmeralda">Esmeralda</option></select>
           </div>
           <div className="flex flex-col gap-2 sm:flex-row"><input {...FIELDS.lookupSubstate.substateId} aria-label="Substate address to look up" placeholder="component_ plus 64 hex, or resource_ or template_" value={substateId} onChange={(e) => setSubstateId(e.target.value)} className="min-w-0 flex-1 rounded-full border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm" /><button type="button" aria-label="Look up this substate on the indexer" disabled={!substateId.trim() || substateLookup.isPending} onClick={() => substateLookup.mutate()} className="rounded-full border border-[var(--border)] px-4 py-2 text-sm font-bold">Read substate</button></div>
           <div className="flex flex-col gap-2 sm:flex-row"><input {...FIELDS.lookupTemplate.templateAddress} aria-label="Template address to look up" placeholder="template_ plus 64 hex" value={templateId} onChange={(e) => setTemplateId(e.target.value)} className="min-w-0 flex-1 rounded-full border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm" /><button type="button" aria-label="Look up this template on the indexer" disabled={!templateId.trim() || templateLookup.isPending} onClick={() => templateLookup.mutate()} className="rounded-full border border-[var(--border)] px-4 py-2 text-sm font-bold">Read template</button></div>
           <div className="flex flex-col gap-2 sm:flex-row"><input {...FIELDS.lookupTransaction.transactionId} aria-label="Transaction id to look up" placeholder="Transaction id or hash" value={txId} onChange={(e) => setTxId(e.target.value)} className="min-w-0 flex-1 rounded-full border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm" /><button type="button" aria-label="Look up this transaction result on the indexer" disabled={!txId.trim() || txLookup.isPending} onClick={() => txLookup.mutate()} className="rounded-full border border-[var(--border)] px-4 py-2 text-sm font-bold">Read result</button></div>
-          
           {lookupMsg && <p className="rounded-2xl bg-[var(--surface-2)] px-3 py-2 text-sm" role="status">{lookupMsg}</p>}
         </div>
-      </div>
-
-      <SectionTitle>Sapient wallet</SectionTitle>
-      <div className="dl-zoom rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-4">
-        <p className="text-sm leading-relaxed">Sapient is the free Tari wallet. Doorlist is a web app, so the wallet reaches this page through the Tari connector: the Sapient extension in this browser, Tari Universe around the page, or Sapient on a phone paired by code. If a wallet is linked to your Doorlist account, tickets you pay for with it are 25% off and you can sign in with it. Linking lives in your profile. No wallet yet? The guide on the welcome screen walks you through getting one, step by step.</p>
-        <div className="mt-3 flex flex-wrap gap-2">
-          <button type="button" aria-label="Check Sapient wallet status" onClick={refreshWallet} className="rounded-full border border-[var(--border)] px-4 py-2 text-sm font-bold">Check wallet</button>
-          <button type="button" aria-label="Connect wallet" onClick={connectWallet} className="rounded-full px-4 py-2 text-sm font-bold" style={{ background: "var(--plum)", color: "#f6f1e7" }}>Connect wallet</button>
-        </div>
-        {walletMsg && <p className="mt-3 rounded-2xl bg-[var(--surface-2)] px-3 py-2 text-sm leading-relaxed" role="status">{walletMsg}</p>}
-        {accounts.length > 0 && <p className="mt-2 break-all text-sm">Accounts: {accounts.join(", ")}</p>}
-        {walletNetwork && <p className="mt-1 text-sm">Network: {walletNetwork}</p>}
-        {walletAddress && <p className="mt-1 break-all text-sm">Wallet address: {walletAddress}</p>}
-        {balances && <pre className="mt-2 max-h-40 overflow-auto rounded-2xl bg-[var(--surface-2)] p-3 text-xs whitespace-pre-wrap">Balances. {balances}</pre>}
-        {caps && <pre className="mt-2 max-h-40 overflow-auto rounded-2xl bg-[var(--surface-2)] p-3 text-xs whitespace-pre-wrap">Wallet features. {caps}</pre>}
-        
-      </div>
+      </details>
 
       </div>
   );
@@ -5756,8 +5769,13 @@ function OrganiserTab({
 
       {ev && <OrganiserEvent ev={ev} />}
 
-      <LaunchChecklist />
-      <HonestLimits />
+      <details className="dl-zoom mt-6 rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-4">
+        <summary className="cursor-pointer text-sm font-bold">
+          Before the day
+        </summary>
+        <LaunchChecklist />
+        <HonestLimits />
+      </details>
     </div>
   );
 }
@@ -5940,7 +5958,7 @@ function OrganiserEvent({ ev }: { ev: EventT }) {
     <div>
       <SectionTitle>{ev.title} dashboard</SectionTitle>
       {s ? (
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
           {[
             ["Tickets sold", String(s.sold)],
             ["Revenue", fmtTari(s.revenueTari)],
@@ -5955,176 +5973,18 @@ function OrganiserEvent({ ev }: { ev: EventT }) {
               className="dl-zoom rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-3"
             >
               <p className="text-xs font-semibold text-[var(--dim)]">{label}</p>
-              <p className="font-display mt-1 text-xl font-bold">{value}</p>
+              <p className="font-display mt-1 text-lg font-bold">{value}</p>
             </div>
           ))}
         </div>
       ) : (
         <p className="text-sm text-[var(--dim)]">Loading dashboard…</p>
       )}
-      {s && (
-        <>
-          <SectionTitle>Revenue vault</SectionTitle>
-          <div className="dl-zoom rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-4">
-            <p className="text-sm text-[var(--dim)]">
-              Every ticket sold for this event pays into its vault at the
-              price locked when it was bought. Refunds come straight back
-              out of the vault, in full, until the refund cutoff. What
-              sits in the vault is what the settle split below pays out.
-              Every number here is counted from the real ticket rows.
-            </p>
-            <div className="mt-3 grid grid-cols-1 gap-3 min-[480px]:grid-cols-3">
-              {[
-                ["Taken in", fmtTari(s.revenueTari + s.refundedTari)],
-                ["Refunds paid back", fmtTari(s.refundedTari)],
-                ["Sitting in the vault", fmtTari(s.revenueTari)],
-              ].map(([label, value]) => (
-                <div
-                  key={label}
-                  className="rounded-2xl bg-[var(--surface-2)] p-3"
-                >
-                  <p className="text-xs font-semibold text-[var(--dim)]">
-                    {label}
-                  </p>
-                  <p className="font-display mt-1 text-lg font-bold">{value}</p>
-                </div>
-              ))}
-            </div>
-            <p className="mt-3 text-sm">
-              Settle split, fixed at creation: {ev.organiserName} takes{" "}
-              <strong>{ev.organiserBps} bps</strong> ({ev.organiserBps / 100}
-              %) and {ev.venuePartner || "the venue"} takes{" "}
-              <strong>{ev.venueBps} bps</strong> ({ev.venueBps / 100}%).
-            </p>
-            <div className="mt-3 space-y-1.5 border-t border-[var(--border)] pt-3">
-              <p className="text-sm font-bold">Split buys on this event</p>
-              {(orgSplitsQ.data?.splits ?? []).length === 0 && (
-                <p className="text-sm text-[var(--dim)]">
-                  None yet. Split buys start from the event page and are
-                  all or nothing, with a time limit the group picks.
-                </p>
-              )}
-              {(orgSplitsQ.data?.splits ?? []).map((sp) => (
-                <p key={sp.id} className="text-sm text-[var(--dim)]">
-                  <strong className="text-[var(--text)]">{sp.title}</strong>{" "}
-                  · {sp.shares.filter((x) => x.paid).length} of{" "}
-                  {sp.shares.length} shares paid · {sp.status}
-                  {sp.expiresAt && sp.status === "open"
-                    ? ` · runs out ${fmtDate(sp.expiresAt)}`
-                    : ""}
-                </p>
-              ))}
-              <p className="text-sm font-bold">Resale on this event</p>
-              <p className="text-sm text-[var(--dim)]">
-                {(orgMarketQ.data?.listings ?? []).filter(
-                  (l) => l.eventId === ev.id && l.status === "open",
-                ).length}{" "}
-                listed now,{" "}
-                {(orgMarketQ.data?.listings ?? []).filter(
-                  (l) => l.eventId === ev.id && l.status === "sold",
-                ).length}{" "}
-                sold, every one at or under the price it was bought for.
-                The market itself lives in Tickets, under DeFi.
-              </p>
-            </div>
-          </div>
-        </>
-      )}
-      {s && (
-        <div className="dl-zoom mt-3 rounded-3xl p-4" style={{ background: "var(--plum)", color: "#f6f1e7" }}>
-          <p className="font-display text-base font-bold">Settle split</p>
-          <p className="mt-1 text-sm" style={{ color: "var(--lav)" }}>
-            After the event, the takings split by the shares fixed at
-            creation, and they cannot be changed afterwards.
-          </p>
-          <div className="mt-2 flex flex-wrap gap-x-6 gap-y-1 text-sm">
-            <span>
-              {ev.organiserName} ({ev.organiserBps / 100}%):{" "}
-              <strong>{fmtTari(s.organiserDueTari)}</strong>
-            </span>
-            <span>
-              {ev.venuePartner || "Venue"} ({ev.venueBps / 100}%):{" "}
-              <strong>{fmtTari(s.venueDueTari)}</strong>
-            </span>
-          </div>
-          <div className="mt-3 flex flex-wrap gap-2">
-            {s.status === "live" && (
-              <>
-                <button
-                  type="button"
-                  aria-label={`Settle ${ev.title} and pay out the split`}
-                  onClick={() => setStatus.mutate("settled")}
-                  className="rounded-full px-4 py-2 text-sm font-bold"
-                  style={{ background: "var(--lime-bright)", color: "#14101f" }}
-                >
-                  Settle now
-                </button>
-                <button
-                  type="button"
-                  aria-label={`Cancel ${ev.title}`}
-                  onClick={() => setStatus.mutate("cancelled")}
-                  className="rounded-full border border-white/40 px-4 py-2 text-sm font-bold"
-                >
-                  Cancel event
-                </button>
-              </>
-            )}
-            {s.status !== "live" && (
-              <p className="text-sm">
-                Status: <strong>{s.status}</strong>
-                {s.status === "settled" &&
-                  ". The split above is what each side is due."}
-              </p>
-            )}
-          </div>
-        </div>
-      )}
-
-      <SectionTitle>Claim links (no wallet needed)</SectionTitle>
-      <div className="dl-zoom rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-4">
-        <p className="text-sm text-[var(--dim)]">
-          One link gives one person one ticket, saved to their name. They
-          need no wallet and nothing to install.
-        </p>
-        <div className="mt-3 flex flex-wrap gap-2">
-          {ev.types.map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              aria-label={`Create a claim link for ${t.name}`}
-              disabled={createLink.isPending}
-              onClick={() => createLink.mutate(t.id)}
-              className="rounded-full border border-[var(--border)] px-3 py-2 text-sm font-bold"
-            >
-              + Link for {t.name}
-            </button>
-          ))}
-        </div>
-        {linkMsg && <p className="mt-2 text-sm font-medium">{linkMsg}</p>}
-        <div className="mt-3 space-y-1.5">
-          {(linksQ.data?.links ?? []).map((l) => {
-            const typeName =
-              ev.types.find((t) => t.id === l.ticketTypeId)?.name ?? "Ticket";
-            return (
-              <p key={l.id} className="rounded-2xl bg-[var(--surface-2)] px-3 py-2 text-sm">
-                <strong>{l.code}</strong> · {typeName} ·{" "}
-                {l.used ? `used by ${l.usedBy}` : "unused, ready to send"}
-              </p>
-            );
-          })}
-          {(linksQ.data?.links ?? []).length === 0 && (
-            <p className="text-sm text-[var(--dim)]">No claim links yet.</p>
-          )}
-        </div>
-      </div>
-
       <SectionTitle>Door mode</SectionTitle>
       <div className="dl-zoom rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-4">
         <p className="text-sm text-[var(--dim)]">
-          Scan the QR on the ticket with the camera, or type the code
-          printed under it. The QR carries the ticket code and nothing
-          else, and the check is the same either way: valid, already used, or
-          invalid.
+          Scan the QR, or type the code printed under it. Both check the
+          same ticket.
         </p>
         <p className="mt-2 text-sm leading-relaxed text-[var(--dim)]">
           On-chain check-in is not wired yet: it needs a ticket proof
@@ -6271,6 +6131,143 @@ function OrganiserEvent({ ev }: { ev: EventT }) {
           </p>
         </div>
       </div>
+
+      <SectionTitle>Claim links (no wallet needed)</SectionTitle>
+      <div className="dl-zoom rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-4">
+        <p className="text-sm text-[var(--dim)]">
+          One link gives one person one ticket. No wallet needed.
+        </p>
+        <div className="mt-3 flex flex-wrap gap-2">
+          {ev.types.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              aria-label={`Create a claim link for ${t.name}`}
+              disabled={createLink.isPending}
+              onClick={() => createLink.mutate(t.id)}
+              className="rounded-full border border-[var(--border)] px-3 py-2 text-sm font-bold"
+            >
+              + Link for {t.name}
+            </button>
+          ))}
+        </div>
+        {linkMsg && <p className="mt-2 text-sm font-medium">{linkMsg}</p>}
+        <div className="mt-3 space-y-1.5">
+          {(linksQ.data?.links ?? []).map((l) => {
+            const typeName =
+              ev.types.find((t) => t.id === l.ticketTypeId)?.name ?? "Ticket";
+            return (
+              <p key={l.id} className="rounded-2xl bg-[var(--surface-2)] px-3 py-2 text-sm">
+                <strong>{l.code}</strong> · {typeName} ·{" "}
+                {l.used ? `used by ${l.usedBy}` : "unused, ready to send"}
+              </p>
+            );
+          })}
+          {(linksQ.data?.links ?? []).length === 0 && (
+            <p className="text-sm text-[var(--dim)]">No claim links yet.</p>
+          )}
+        </div>
+      </div>
+
+
+      {s && (
+        <>
+          <SectionTitle>Revenue vault</SectionTitle>
+          <div className="dl-zoom rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-4">
+            <p className="text-sm text-[var(--dim)]">
+              Ticket money sits in the vault until you settle, after
+              refunds.
+            </p>
+            <div className="mt-3 grid grid-cols-1 gap-3 min-[480px]:grid-cols-3">
+              {[
+                ["Taken in", fmtTari(s.revenueTari + s.refundedTari)],
+                ["Refunds paid back", fmtTari(s.refundedTari)],
+                ["Sitting in the vault", fmtTari(s.revenueTari)],
+              ].map(([label, value]) => (
+                <div
+                  key={label}
+                  className="rounded-2xl bg-[var(--surface-2)] p-3"
+                >
+                  <p className="text-xs font-semibold text-[var(--dim)]">
+                    {label}
+                  </p>
+                  <p className="font-display mt-1 text-lg font-bold">{value}</p>
+                </div>
+              ))}
+            </div>
+            <div className="mt-3 border-t border-[var(--border)] pt-3">
+              <p className="text-sm font-bold">Settle split</p>
+              <p className="mt-1 text-sm">
+                Fixed at creation and cannot change: {ev.organiserName} (
+                {ev.organiserBps / 100}%):{" "}
+                <strong>{fmtTari(s.organiserDueTari)}</strong> ·{" "}
+                {ev.venuePartner || "Venue"} ({ev.venueBps / 100}%):{" "}
+                <strong>{fmtTari(s.venueDueTari)}</strong>
+              </p>
+              <div className="mt-3 flex flex-wrap gap-2">
+                {s.status === "live" && (
+                  <>
+                    <button
+                      type="button"
+                      aria-label={`Settle ${ev.title} and pay out the split`}
+                      onClick={() => setStatus.mutate("settled")}
+                      className="rounded-full px-4 py-2 text-sm font-bold"
+                      style={{ background: "var(--accent)", color: "#fff" }}
+                    >
+                      Settle now
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Cancel ${ev.title}`}
+                      onClick={() => setStatus.mutate("cancelled")}
+                      className="rounded-full border border-[var(--border)] px-4 py-2 text-sm font-bold"
+                    >
+                      Cancel event
+                    </button>
+                  </>
+                )}
+                {s.status !== "live" && (
+                  <p className="text-sm">
+                    Status: <strong>{s.status}</strong>
+                    {s.status === "settled" &&
+                      ". The split above is what each side is due."}
+                  </p>
+                )}
+              </div>
+            </div>
+          </div>
+        </>
+      )}
+
+      <SectionTitle>Resale and split buys</SectionTitle>
+      <div className="dl-zoom rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-4">
+        <p className="text-sm">
+          <strong>Split buys.</strong>{" "}
+          {(orgSplitsQ.data?.splits ?? []).length === 0
+            ? "None yet."
+            : (orgSplitsQ.data?.splits ?? []).map((sp) => (
+                <span key={sp.id}>
+                  {sp.title} · {sp.shares.filter((x) => x.paid).length} of{" "}
+                  {sp.shares.length} shares paid · {sp.status}
+                  {sp.expiresAt && sp.status === "open"
+                    ? ` · runs out ${fmtDate(sp.expiresAt)}`
+                    : ""}
+                </span>
+              ))}
+        </p>
+        <p className="mt-2 text-sm">
+          <strong>Resale.</strong>{" "}
+          {(orgMarketQ.data?.listings ?? []).filter(
+            (l) => l.eventId === ev.id && l.status === "open",
+          ).length}{" "}
+          listed now,{" "}
+          {(orgMarketQ.data?.listings ?? []).filter(
+            (l) => l.eventId === ev.id && l.status === "sold",
+          ).length}{" "}
+          sold, each at or under the price it was bought for.
+        </p>
+      </div>
+
     </div>
   );
 }
