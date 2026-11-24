@@ -214,3 +214,48 @@ Netlify deploys page for doorlist-18kn, check whether a deploy for
 c3f5ff3a exists / failed, and trigger a redeploy if needed; then
 re-test requestEmailCode once (a success sends one real code email to
 hanuelkija@gmail.com — do not verify or consume the code).
+
+## Fix for the failed c3f5ff3 build — prebuild ran embed before restore (2026-11-24 ~15:32 CST)
+
+Root cause, confirmed against the repo: in a fresh checkout
+`app/server/assets/logo-email.png` and `soon-email.png` do NOT exist.
+They are gitignored; only their `.b64` text copies are committed, and
+`app/scripts/restore-assets.mjs` decodes them. Commit c3f5ff3 rewired
+`prebuild` / `pretest` to run ONLY `scripts/embed-email-assets.mjs`,
+which reads the PNGs directly — so every Netlify build died in
+prebuild with `ENOENT ... open '/opt/build/repo/app/server/assets/logo-email.png'`
+at `scripts/embed-email-assets.mjs:28:17` (deploys 6b05fd551e3f,
+6b06006b8dc8, 6b0600eb23bf; exit code 2, ~16s). The embed idea itself
+was sound — `server/email-assets.ts` is committed and correct — only
+the ordering was wrong. `restore-assets.mjs` was in the repo all
+along; it was simply never invoked.
+
+Fix (this commit):
+- `package.json`: `prebuild` / `pretest` are now
+  `node scripts/restore-assets.mjs && node scripts/embed-email-assets.mjs`.
+- `scripts/restore-assets.mjs` restored into the working copy (it had
+  been lost locally; identical to the repo copy).
+- `scripts/embed-email-assets.mjs` hardened: it now tries the PNG,
+  then its `.b64` sibling, then falls back to the already-committed
+  `server/email-assets.ts` (warn, exit 0) instead of crashing the
+  build. A PNG over the 50 KB email limit is still a hard error.
+- `server/assets/*.b64` now present in the working copy so the push
+  staging carries them.
+
+Verified locally:
+- Fresh-checkout simulation (all PNGs/webp removed, only .b64 kept):
+  restore + embed regenerates both PNGs and `server/email-assets.ts`
+  byte-identical (SHA-256 match).
+- Embed with no PNG and no .b64: exits 0, keeps the committed
+  `email-assets.ts`, warns.
+- `npm test` 25/25 pass, `npx tsc --noEmit` clean, `npm run build`
+  passes (prebuild ran restore + embed).
+- esbuild Netlify function bundle invoked with real requests and a
+  fake Resend key: `requestEmailCode` fails at Resend
+  ("API key is invalid", not ENOENT) and `getHealth` ok (database ok,
+  indexer 0.56.0, epoch 39382).
+
+Live: still serving old 918b141 until Netlify builds this push.
+After the deploy succeeds, re-test `requestEmailCode` once (a success
+sends one real code email to hanuelkija@gmail.com — do not verify or
+consume the code).
