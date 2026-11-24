@@ -259,3 +259,32 @@ Live: still serving old 918b141 until Netlify builds this push.
 After the deploy succeeds, re-test `requestEmailCode` once (a success
 sends one real code email to hanuelkija@gmail.com — do not verify or
 consume the code).
+
+## Gmail SMTP email (replaces Resend as the sender)
+
+Resend's free test sender can only mail the Resend account owner's
+own address (ravnnft@gmail.com). Live test 2026-11-24 15:34 CST:
+`requestEmailCode` to hanuelkija@gmail.com failed with "You can only
+send testing emails to your own email address". The user has no
+domain, only officialdoorlist@gmail.com, so the sender is now Gmail
+SMTP: `sendVerificationEmail` in `server/actions-ported.ts` uses
+nodemailer to smtp.gmail.com:465 (TLS), auth `GMAIL_USER` (default
+`EMAIL_FROM`) + Google App Password `GMAIL_APP_PASSWORD`. Resend
+(`RESEND_API_KEY`) stays as the fallback when no Gmail app password
+is set. Branded template, logo + Soon inline images, code rules
+(hash only, 10 min, 5 tries, single use) unchanged. `nodemailer`
+is in `external_node_modules` in netlify.toml: inlined by esbuild
+it fails at import with "Dynamic require of events is not
+supported", the same failure mode as @libsql/client and
+@vercel/blob. Tests 29/29 pass (4 new sender selection tests),
+typecheck clean, build passes. Bundled Netlify function with fake
+Gmail creds fails at the SMTP TLS handshake (sandbox proxy on port
+465), not ENOENT and not "Email is not configured yet", proving
+the Gmail path is selected and the images load.
+
+Env vars needed on Netlify (in addition to Turso):
+`GMAIL_USER` (officialdoorlist@gmail.com), `GMAIL_APP_PASSWORD`
+(16 character Google App Password, made after turning on 2 step
+verification on officialdoorlist@gmail.com), `EMAIL_FROM`
+(officialdoorlist@gmail.com). `RESEND_API_KEY` can stay set as the
+fallback, or be removed.

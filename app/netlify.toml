@@ -10,7 +10,8 @@
 # code directory is read-only. Without Turso that database is per-instance
 # and ephemeral: signups and tickets made on the live site do not survive
 # a new function instance. Set TURSO_DATABASE_URL + TURSO_AUTH_TOKEN for a
-# persistent database, and RESEND_API_KEY (+ EMAIL_FROM) for email codes.
+# persistent database, and GMAIL_USER + GMAIL_APP_PASSWORD (+ EMAIL_FROM)
+# for email codes, with RESEND_API_KEY as the fallback sender.
 
 [build]
   base = "."
@@ -25,7 +26,9 @@
   # the function fails at import with "Dynamic require ... is not
   # supported"). @libsql/client is the Turso/file database driver;
   # @vercel/blob is only called when BLOB_READ_WRITE_TOKEN is set.
-  external_node_modules = ["@libsql/client", "@vercel/blob"]
+  # nodemailer is CommonJS and its internal requires break the same
+  # way when inlined, so it stays external too.
+  external_node_modules = ["@libsql/client", "@vercel/blob", "nodemailer"]
   # server/assets/** is no longer needed here: the email images are
   # embedded as base64 in server/email-assets.ts (see
   # scripts/embed-email-assets.mjs), so the send path reads no files.

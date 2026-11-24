@@ -9,6 +9,7 @@ import { and, asc, desc, eq } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import * as schema from "./schema";
 import { Resend } from "resend";
+import nodemailer from "nodemailer";
 import {
   LOGO_EMAIL_PNG_BASE64,
   SOON_EMAIL_PNG_BASE64,
@@ -52,10 +53,13 @@ export function walletPriceOf(priceTari: number): number {
 // shown in the app UI. Delivery on this deployment: requestEmailCode
 // sends the finished branded email built by buildVerificationEmail
 // below (Doorlist logo and wordmark, Soon the mascot beside them, the
-// tagline, the code and Powered by Tari) immediately through Resend,
-// from EMAIL_FROM (default officialdoorlist@gmail.com). If
-// RESEND_API_KEY is not set the request is refused and no code is
-// created. fetchPendingEmailCode always refuses: there is no Muse
+// tagline, the code and Powered by Tari) immediately through Gmail
+// SMTP, from EMAIL_FROM (default officialdoorlist@gmail.com). Gmail
+// is the sender because Resend's free test sender can only mail the
+// account owner's own address, and the user has no verified domain
+// of their own. Resend stays as the fallback when no Gmail app
+// password is set. If neither sender is configured the request is
+// refused and no code is created. fetchPendingEmailCode always refuses: there is no Muse
 // agent on this deployment to fetch a code, so the plain code never
 // leaves the server except inside the email Resend sends to the
 // member's own address.
@@ -79,7 +83,8 @@ export function sixDigitCode(): string {
 // plain code in this server side memory so the member's own agent
 // could fetch it once through fetchPendingEmailCode and email it.
 // That fetch no longer exists here: requestEmailCode emails the code
-// immediately through Resend, so nothing is stashed. The stash, take
+// immediately through Gmail SMTP (Resend fallback), so nothing is
+// stashed. The stash, take
 // and drop helpers below are kept exported because the core tests
 // cover them, and verifyEmailCode still drops any held entry for the
 // email once the code is verified.
@@ -101,7 +106,8 @@ export function dropPendingEmailCode(email: string): void {
 }
 
 // The branded verification email. requestEmailCode sends exactly this
-// through Resend from EMAIL_FROM (default officialdoorlist@gmail.com):
+// through Gmail SMTP, or through Resend when no Gmail app password
+// is set, from EMAIL_FROM (default officialdoorlist@gmail.com):
 // the HTML as the body, with two inline images attached: the
 // Doorlist logo (the PNG at client/src/assets/logo-email.png, sent
 // with Content ID doorlist-logo, which is the src the HTML points
@@ -218,8 +224,22 @@ export function buildVerificationEmail(
   return { subject, text, html };
 }
 
-// Sends the branded verification email immediately through Resend,
-// with the Doorlist logo and Soon attached inline under the Content IDs
+// Email sender selection. Gmail SMTP is first: it sends from the
+// user's own Gmail address (officialdoorlist@gmail.com) to any
+// recipient, which Resend's free test sender cannot do, it only
+// mails the Resend account owner's own address. Resend stays as
+// the fallback when no Gmail app password is set. Exported so the
+// core tests can prove the selection without sending a real email.
+export type EmailProvider = "gmail" | "resend" | "none";
+
+export function selectEmailProvider(env: NodeJS.ProcessEnv = process.env): EmailProvider {
+  if (env.GMAIL_APP_PASSWORD) return "gmail";
+  if (env.RESEND_API_KEY) return "resend";
+  return "none";
+}
+
+// Sends the branded verification email immediately, with the
+// Doorlist logo and Soon attached inline under the Content IDs
 // the HTML points at (cid:doorlist-logo, cid:doorlist-soon).
 // The images are embedded as base64 in server/email-assets.ts (generated
 // from server/assets/*.png by scripts/embed-email-assets.mjs) instead of
@@ -228,44 +248,97 @@ export function buildVerificationEmail(
 // /var/task/server/assets/, so no runtime file path matched and
 // requestEmailCode failed with ENOENT. Embedded bytes travel inside the
 // bundle on every host, so there is no path to get wrong.
-// Throws when RESEND_API_KEY is not set, so the caller can refuse the
-// request instead of creating a code nobody can receive.
-async function sendVerificationEmail(
+// Gmail path: smtp.gmail.com on port 465 with a TLS connection, auth
+// is the Gmail address (GMAIL_USER, default EMAIL_FROM) plus a Google
+// App Password (GMAIL_APP_PASSWORD, a 16 character code made after
+// turning on 2 step verification on that Google account). The app
+// password is never written to code or to the repo; it lives only as
+// a Netlify environment variable. Throws when neither sender is
+// configured, so the caller can refuse the request instead of
+// creating a code nobody can receive.
+export async function sendVerificationEmail(
   email: string,
   value: string,
   expiresInMinutes: number,
 ): Promise<void> {
-  const apiKey = process.env.RESEND_API_KEY;
-  if (!apiKey) throw new Error("Email is not configured yet");
   const from = process.env.EMAIL_FROM ?? "officialdoorlist@gmail.com";
   const mail = buildVerificationEmail(value, expiresInMinutes);
   const logo = Buffer.from(LOGO_EMAIL_PNG_BASE64, "base64");
   const soon = Buffer.from(SOON_EMAIL_PNG_BASE64, "base64");
-  const resend = new Resend(apiKey);
-  const { error } = await resend.emails.send({
-    from,
-    to: email,
-    subject: mail.subject,
-    text: mail.text,
-    html: mail.html,
-    attachments: [
-      {
-        filename: "logo-email.png",
-        content: logo,
-        contentType: "image/png",
-        contentId: "doorlist-logo",
+  const provider = selectEmailProvider();
+  if (provider === "gmail") {
+    const user = process.env.GMAIL_USER ?? from;
+    const transporter = nodemailer.createTransport({
+      host: "smtp.gmail.com",
+      port: 465,
+      secure: true,
+      auth: {
+        user,
+        pass: process.env.GMAIL_APP_PASSWORD as string,
       },
-      {
-        filename: "soon-email.png",
-        content: soon,
-        contentType: "image/png",
-        contentId: "doorlist-soon",
-      },
-    ],
-  });
-  if (error) {
-    throw new Error(`Could not send the verification email: ${error.message}`);
+      connectionTimeout: 15_000,
+      greetingTimeout: 10_000,
+    });
+    try {
+      await transporter.sendMail({
+        from,
+        to: email,
+        subject: mail.subject,
+        text: mail.text,
+        html: mail.html,
+        attachments: [
+          {
+            filename: "logo-email.png",
+            content: logo,
+            contentType: "image/png",
+            cid: "doorlist-logo",
+          },
+          {
+            filename: "soon-email.png",
+            content: soon,
+            contentType: "image/png",
+            cid: "doorlist-soon",
+          },
+        ],
+      });
+    } catch (e) {
+      const message = e instanceof Error ? e.message : "Gmail send failed";
+      throw new Error(`Could not send the verification email: ${message}`);
+    } finally {
+      transporter.close();
+    }
+    return;
   }
+  if (provider === "resend") {
+    const apiKey = process.env.RESEND_API_KEY as string;
+    const resend = new Resend(apiKey);
+    const { error } = await resend.emails.send({
+      from,
+      to: email,
+      subject: mail.subject,
+      text: mail.text,
+      html: mail.html,
+      attachments: [
+        {
+          filename: "logo-email.png",
+          content: logo,
+          contentType: "image/png",
+          contentId: "doorlist-logo",
+        },
+        {
+          filename: "soon-email.png",
+          content: soon,
+          contentType: "image/png",
+          contentId: "doorlist-soon",
+        },
+      ],
+    });
+    if (error) {
+      throw new Error(`Could not send the verification email: ${error.message}`);
+    }
+    return;
+  }
+  throw new Error("Email is not configured yet");
 }
 
 // Sign in PINs: four to six digits chosen at signup, stored only as a
@@ -2888,13 +2961,13 @@ export const actions = {
   },
 
   requestEmailCode: {
-    description: "Starts email verification for a new signup: creates a single use six digit code for the email (only its hash is stored in the database, it expires in 10 minutes) and emails it immediately through Resend with the branded verification email. The code is never returned to the client.",
+    description: "Starts email verification for a new signup: creates a single use six digit code for the email (only its hash is stored in the database, it expires in 10 minutes) and emails it immediately through Gmail SMTP (Resend fallback) with the branded verification email. The code is never returned to the client.",
     input: z.object({
       email: z.string().trim().email().max(120),
     }),
     response: codeSentResponse,
     async handler(db, args, _ctx): Promise<z.infer<typeof codeSentResponse>> {
-      if (!process.env.RESEND_API_KEY) {
+      if (selectEmailProvider() === "none") {
         throw new Error("Email is not configured yet");
       }
       const email = args.email.toLowerCase();
@@ -2909,8 +2982,8 @@ export const actions = {
         codeHash,
         expiresAt,
       });
-      // The code is emailed immediately through Resend (see
-      // sendVerificationEmail). If delivery fails the row is removed,
+      // The code is emailed immediately through Gmail SMTP (Resend
+      // fallback, see sendVerificationEmail). If delivery fails the
       // so no code the member never received is left waiting, and the
       // member can simply ask for a fresh code.
       try {
@@ -2931,12 +3004,13 @@ export const actions = {
 // page client. There is no Muse agent on Vercel, so the gate cannot
 // exist and the code must never be returned to a caller: the handler
 // below refuses every call, unconditionally. Codes are emailed
-// immediately by requestEmailCode through Resend instead. The action
+// immediately by requestEmailCode through Gmail SMTP (Resend
+// fallback) instead. The action
 // entry, its request/response shapes and its description are kept so
 // clients that still call it get a clear refusal instead of an
 // unknown action error, and so the removal is visible, not silent.
   fetchPendingEmailCode: {
-    description: "Always refuses. No Muse agent exists on this deployment, so a pending sign up code can never be handed out; requestEmailCode emails the code immediately through Resend instead.",
+    description: "Always refuses. No Muse agent exists on this deployment, so a pending sign up code can never be handed out; requestEmailCode emails the code immediately through Gmail SMTP (Resend fallback) instead.",
     input: z.object({
       email: z.string().trim().email().max(120),
     }),

@@ -17,6 +17,8 @@ import {
   hashEmailCode,
   hashSignInPin,
   holderGameStats,
+  selectEmailProvider,
+  sendVerificationEmail,
   sixDigitCode,
   stashPendingEmailCode,
   takePendingEmailCode,
@@ -86,6 +88,46 @@ describe("email verification codes", () => {
     stashPendingEmailCode("swap@example.com", "111111", Date.now() + 600000);
     stashPendingEmailCode("swap@example.com", "222222", Date.now() + 600000);
     expect(takePendingEmailCode("swap@example.com")?.code).toBe("222222");
+  });
+});
+
+describe("email sender selection", () => {
+  test("Gmail SMTP wins when an app password is set, even with a Resend key", () => {
+    expect(
+      selectEmailProvider({
+        GMAIL_APP_PASSWORD: "abcd efgh ijkl mnop",
+        RESEND_API_KEY: "re_test",
+      }),
+    ).toBe("gmail");
+  });
+
+  test("Resend is the fallback when no Gmail app password is set", () => {
+    expect(selectEmailProvider({ RESEND_API_KEY: "re_test" })).toBe(
+      "resend",
+    );
+  });
+
+  test("no sender is configured when neither key is set", () => {
+    expect(selectEmailProvider({})).toBe("none");
+  });
+
+  test("sending with no sender configured refuses before creating anything", async () => {
+    const savedGmail = process.env.GMAIL_APP_PASSWORD;
+    const savedResend = process.env.RESEND_API_KEY;
+    delete process.env.GMAIL_APP_PASSWORD;
+    delete process.env.RESEND_API_KEY;
+    try {
+      await expect(
+        sendVerificationEmail("nobody@example.com", "123456", 10),
+      ).rejects.toThrow("Email is not configured yet");
+    } finally {
+      if (savedGmail !== undefined) {
+        process.env.GMAIL_APP_PASSWORD = savedGmail;
+      }
+      if (savedResend !== undefined) {
+        process.env.RESEND_API_KEY = savedResend;
+      }
+    }
   });
 });
 

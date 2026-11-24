@@ -59,17 +59,23 @@ New flow:
 - `requestEmailCode` generates the code, stores **only its SHA-256
   hash** (10 minute expiry, 5 tries, single use — unchanged), then
   **sends the branded email built by `buildVerificationEmail`
-  immediately through Resend** (`sendVerificationEmail` in
+  immediately through Gmail SMTP** (`sendVerificationEmail` in
   `server/actions-ported.ts`), from `EMAIL_FROM` (default
   `officialdoorlist@gmail.com`), with `logo-email.png` and
   `soon-email.png` attached inline as `cid:doorlist-logo` /
-  `cid:doorlist-soon`. The images are read from `server/assets/` at
-  runtime via `import.meta.url`.
-- If `RESEND_API_KEY` is not set, `requestEmailCode` refuses with
+  `cid:doorlist-soon`. Gmail SMTP (smtp.gmail.com:465, auth is
+  `GMAIL_USER` plus a Google App Password in `GMAIL_APP_PASSWORD`)
+  is first because Resend's free test sender can only mail the
+  Resend account owner's own address, and the user has no verified
+  domain of their own. Resend (`RESEND_API_KEY`) stays as the
+  fallback when no Gmail app password is set. The images are
+  embedded as base64 in `server/email-assets.ts`, not read from
+  disk at send time.
+- If neither sender is configured, `requestEmailCode` refuses with
   `Email is not configured yet` **before creating any row**, and the
   client receives `{ ok: false, error: "Email is not configured yet" }`.
   The code is never returned to the client in any case.
-- If the Resend send fails, the verification row is deleted again, so
+- If the Gmail or Resend send fails, the verification row is deleted again, so
   no code the member never received is left waiting; the member just
   asks for a fresh code.
 - `fetchPendingEmailCode` **always refuses** with an error, for every
