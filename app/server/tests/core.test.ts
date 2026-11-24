@@ -371,3 +371,128 @@ describe("gaming layer from real check ins", () => {
     expect(s.currentStreak).toBe(1);
   });
 });
+
+describe("updateEvent", () => {
+  // A throwaway in-memory database, migrated with the real drizzle/*.sql
+  // files, so the handler runs against the true schema.
+  async function freshDb() {
+    const { createClient } = await import("@libsql/client");
+    const { drizzle } = await import("drizzle-orm/libsql");
+    const { readdir, readFile } = await import("node:fs/promises");
+    const path = await import("node:path");
+    const { fileURLToPath } = await import("node:url");
+    const client = createClient({ url: "file::memory:" });
+    const db = drizzle(client, { schema: await import("../schema") });
+    const dir = path.join(
+      path.dirname(fileURLToPath(import.meta.url)),
+      "..",
+      "..",
+      "drizzle",
+    );
+    for (const file of (await readdir(dir)).filter((f) => f.endsWith(".sql")).sort()) {
+      const sql = await readFile(path.join(dir, file), "utf8");
+      const statements = sql.includes("--> statement-breakpoint")
+        ? sql.split("--> statement-breakpoint").map((s) => s.trim()).filter(Boolean)
+        : [sql.trim()];
+      for (const stmt of statements) await client.execute(stmt);
+    }
+    return db;
+  }
+
+  async function seedEvent(db: any) {
+    const schema = await import("../schema");
+    const inserted = await db
+      .insert(schema.events)
+      .values({
+        title: "Rooftop Sessions Vol. 1",
+        description: "Test night.",
+        cover: "rooftop",
+        category: "nightlife",
+        startsAt: new Date("2026-12-07T00:00:00.000Z"),
+        timezone: "WAT",
+        venueName: "Chicago Isle, Vegas",
+        address: "3354, City Of Lights, Las Vegas",
+        locality: "Las Vegas",
+        lat: null,
+        lng: null,
+        entrance: "",
+        zone: "",
+        capacity: 130,
+        organiserName: "RAV3N",
+        venuePartner: "",
+        organiserBps: 8000,
+        venueBps: 2000,
+        refundCutoffHours: 24,
+        status: "live",
+      })
+      .returning({ id: schema.events.id });
+    return inserted[0].id as number;
+  }
+
+  const ctx = {
+    blobs: {} as any,
+    invalidateQueries: () => {},
+    viewer: null,
+  } as any;
+
+  test("updates venue and capacity when nothing is sold", async () => {
+    const db = await freshDb();
+    const id = await seedEvent(db);
+    const { actions } = await import("../actions-ported");
+    const schema = await import("../schema");
+    const { eq } = await import("drizzle-orm");
+    await actions.updateEvent.handler(db, {
+      eventId: id,
+      venueName: "Skyfall Rooftop Bar & Lounge, W Las Vegas",
+      address: "3940 S Las Vegas Blvd, Las Vegas, NV 89119",
+      locality: "Las Vegas",
+      lat: 36.09314,
+      lng: -115.17762,
+      entrance: "64th floor, Skyfall Rooftop Bar & Lounge",
+      venuePartner: "W Las Vegas",
+      capacity: 30,
+    }, ctx);
+    const rows = await db.select().from(schema.events).where(eq(schema.events.id, id));
+    const row = rows[0];
+    expect(row).toBeDefined();
+    expect(row!.venueName).toBe("Skyfall Rooftop Bar & Lounge, W Las Vegas");
+    expect(row!.address).toBe("3940 S Las Vegas Blvd, Las Vegas, NV 89119");
+    expect(row!.capacity).toBe(30);
+    expect(row!.lat).toBeCloseTo(36.09314);
+    expect(row!.title).toBe("Rooftop Sessions Vol. 1");
+  });
+
+  test("refuses when tickets have been sold", async () => {
+    const db = await freshDb();
+    const id = await seedEvent(db);
+    const schema = await import("../schema");
+    await db.insert(schema.ticketTypes).values({
+      eventId: id,
+      name: "General",
+      priceTari: 10,
+      fiatLabel: "",
+      quantity: 30,
+    });
+    await db.insert(schema.tickets).values({
+      eventId: id,
+      ticketTypeId: 1,
+      code: "DOORLISTTEST1",
+      holderName: "Test",
+      source: "buy",
+      priceLockedTari: 10,
+      status: "valid",
+    });
+    const { actions } = await import("../actions-ported");
+    await expect(
+      actions.updateEvent.handler(db, { eventId: id, capacity: 30 }, ctx),
+    ).rejects.toThrow("already has tickets sold");
+  });
+
+  test("refuses an event that does not exist", async () => {
+    const db = await freshDb();
+    const { actions } = await import("../actions-ported");
+    await expect(
+      actions.updateEvent.handler(db, { eventId: 999, capacity: 30 }, ctx),
+    ).rejects.toThrow("does not exist");
+  });
+});

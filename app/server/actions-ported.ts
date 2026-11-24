@@ -1183,6 +1183,56 @@ export const actions = {
     },
   },
 
+  updateEvent: {
+    description:
+      "Updates an event's venue and capacity before any tickets are sold. Refuses when the event does not exist or when tickets have already been sold.",
+    input: z.object({
+      eventId: z.number().int().positive(),
+      venueName: z.string().trim().min(1).max(80).optional(),
+      address: z.string().trim().max(120).optional(),
+      locality: z.string().trim().max(60).optional(),
+      lat: z.number().min(-90).max(90).nullable().optional(),
+      lng: z.number().min(-180).max(180).nullable().optional(),
+      entrance: z.string().trim().max(120).optional(),
+      venuePartner: z.string().trim().max(60).optional(),
+      capacity: z.number().int().min(1).max(100000).optional(),
+    }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(db, args, ctx): Promise<{ ok: true }> {
+      const evs = await db
+        .select()
+        .from(schema.events)
+        .where(eq(schema.events.id, args.eventId));
+      if (!evs[0]) throw new Error("That event does not exist.");
+      const tix = await db
+        .select()
+        .from(schema.tickets)
+        .where(eq(schema.tickets.eventId, args.eventId));
+      if (tix.some((t) => t.status !== "refunded")) {
+        throw new Error(
+          "That event already has tickets sold, so its venue and capacity cannot be changed.",
+        );
+      }
+      const patch: Record<string, unknown> = {};
+      if (args.venueName !== undefined) patch.venueName = args.venueName;
+      if (args.address !== undefined) patch.address = args.address;
+      if (args.locality !== undefined) patch.locality = args.locality;
+      if (args.lat !== undefined) patch.lat = args.lat;
+      if (args.lng !== undefined) patch.lng = args.lng;
+      if (args.entrance !== undefined) patch.entrance = args.entrance;
+      if (args.venuePartner !== undefined) patch.venuePartner = args.venuePartner;
+      if (args.capacity !== undefined) patch.capacity = args.capacity;
+      if (Object.keys(patch).length > 0) {
+        await db
+          .update(schema.events)
+          .set(patch)
+          .where(eq(schema.events.id, args.eventId));
+      }
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  },
+
   buyTicket: {
     description: "Buys a ticket and returns its door code. A buyer whose account has a linked Tari wallet gets 25% off, worked out here from the account row. When the buyer paid through their Tari wallet, the payment transaction id and network are recorded on the ticket.",
     input: z.object({

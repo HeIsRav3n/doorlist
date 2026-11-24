@@ -1,5 +1,9 @@
 # Doorlist on Vercel — build status (2026-11-24)
 
+## updateEvent action — fix Rooftop Sessions venue and capacity (2026-11-24 ~17:17 CST)
+
+New server action `updateEvent` (Netlify port `server/actions-ported.ts`, Muse app `server/src/actions.ts`): updates an event's venue fields and capacity before any tickets are sold; refuses when the event does not exist or when non-refunded tickets exist. Used to fix event 2, Rooftop Sessions Vol. 1: venue "Chicago Isle, Vegas" / "3354, City Of Lights, Las Vegas" (made up) replaced with the real Skyfall Rooftop Bar & Lounge, W Las Vegas, 3940 S Las Vegas Blvd, Las Vegas, NV 89119, lat 36.09314, lng -115.17762, entrance "64th floor, Skyfall Rooftop Bar & Lounge", venue partner W Las Vegas, capacity 130 -> 30 to match the 30 General tickets. Event 1 (demo) untouched. Tests: 38/38 pass (35 + 3 new updateEvent tests: updates when nothing sold, refuses when sold, refuses when missing), typecheck clean, build passes.
+
 ## Brevo email images — hosted URLs, not data URIs (2026-11-24 ~16:42 CST)
 
 Live test to hanuelkija@gmail.com via Brevo succeeded, but the logo
