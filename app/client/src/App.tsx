@@ -990,12 +990,6 @@ function AccountPanel({
           role="status"
         >
           <p className="font-bold">Your code is on its way</p>
-          <p className="mt-1">
-            Muse, the assistant behind Doorlist, is sending the code to
-            your inbox now. It usually lands within a minute or two. The
-            code never appears inside this app: only the right code, typed
-            before it expires, proves the email is yours.
-          </p>
         </div>
         <div>
           <label className={labelCls} htmlFor="gate-code">
