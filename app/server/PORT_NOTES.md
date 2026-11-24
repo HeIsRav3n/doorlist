@@ -154,6 +154,34 @@ New flow:
   `storeAvatarImage`, `avatarImageUrlOf`, `buildVerificationEmail`
   and `walletPriceOf` keep their names and signatures.
 
+## Netlify port (2026-11-24)
+
+Same code, second host. The Vercel entrypoint (`api/actions.ts`) is now a
+thin wrapper around `server/dispatch.ts`, and the Netlify entrypoint
+(`netlify/functions/actions.mts`, modern default handler, `config.path =
+"/api/actions"`) calls the same dispatch — one code path, no drift.
+
+Host differences that matter:
+- Netlify bundles TypeScript functions with esbuild. Two dependencies
+  cannot be inlined and must stay external (`external_node_modules` in
+  `netlify.toml`): `@libsql/client` (native binding via @neon-rs/load)
+  and `@vercel/blob` (via jose). Inlined, the bundle fails at import
+  with `Dynamic require ... is not supported`.
+- Bundlers flatten the file layout, so `server/db.ts` finds the bundled
+  seed database by trying `doorlist.db`, `server/doorlist.db` and
+  `../server/doorlist.db` relative to the module, and the email images in
+  `server/actions-ported.ts` are found the same way (`assets/`,
+  `server/assets/`, `../server/assets/`).
+- In a serverless runtime the code directory is read-only, so the local
+  file database is copied to /tmp on cold start (`server/db.ts`). That
+  copy is per-instance and ephemeral — Turso is the persistent option.
+  The build command in `netlify.toml` runs migrate + seed first, so the
+  bundled database is seeded (tari_config 1, demo event 1, reference
+  events 15, accounts 0, tickets 0).
+- No behaviour change: all 61 actions, all schemas, all money/XP/quest
+  rules, the email code rules and the branded template are unchanged.
+  Tests still 24/24, typecheck clean, build passes.
+
 ## Ported actions (61)
 
 getProfile, saveProfile, listEvents, createEvent, setEventStatus,

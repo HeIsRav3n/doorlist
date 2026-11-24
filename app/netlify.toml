@@ -1,0 +1,38 @@
+# Netlify deployment for Doorlist.
+#
+# Import the GitHub repo HeIsRav3n/doorlist with Base directory `app`
+# (this file lives at app/netlify.toml). No Vercel is involved.
+#
+# Build: run migrations + seed against the local file database first, so
+# the seeded doorlist.db exists, then build the Vite client. The seeded
+# database is bundled into the function (see [functions] included_files)
+# and copied to /tmp on cold start by server/db.ts, because the function
+# code directory is read-only. Without Turso that database is per-instance
+# and ephemeral: signups and tickets made on the live site do not survive
+# a new function instance. Set TURSO_DATABASE_URL + TURSO_AUTH_TOKEN for a
+# persistent database, and RESEND_API_KEY (+ EMAIL_FROM) for email codes.
+
+[build]
+  base = "."
+  command = "npm run migrate && npm run seed && npm run build"
+  publish = "dist"
+
+[functions]
+  directory = "netlify/functions"
+  node_bundler = "esbuild"
+  # Native add-ons cannot be inlined by esbuild: keep them as real
+  # requires in the bundled artifact (verified locally — without these
+  # the function fails at import with "Dynamic require ... is not
+  # supported"). @libsql/client is the Turso/file database driver;
+  # @vercel/blob is only called when BLOB_READ_WRITE_TOKEN is set.
+  external_node_modules = ["@libsql/client", "@vercel/blob"]
+  included_files = ["server/doorlist.db", "server/assets/**"]
+
+# SPA fallback. force defaults to false, so real files under /assets/
+# (and any other file that exists in dist) are served as-is and only
+# missing paths fall through to the app shell. The API needs no redirect:
+# the function serves /api/actions directly via its config.path.
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200

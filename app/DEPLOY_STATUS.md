@@ -38,18 +38,6 @@ app, in this directory. Source `~/workspace/ts-spaces/doorlist` untouched.
   photo is stored as a data URL in the profile row.
 - `ctx.invalidateQueries` is a no-op; the client refetches via React Query.
 
-## GitHub — pushed to HeIsRav3n/doorlist under `app/` (2026-11-24)
-
-The web app lives in the same repo as the Rust Ootle template, in the `app/`
-subfolder, so Vercel can import the repo with Root Directory = `app`. The
-template files at the repo root are untouched.
-
-One adaptation for GitHub: the push tooling only handles UTF-8 text, so the
-17 binary image assets (.webp/.png, ~3.9 MB) are stored as base64 text files
-(`<name>.b64`) and decoded back by `scripts/restore-assets.mjs`, which runs
-automatically as `prebuild` and `pretest` before `npm run build` / `npm test`.
-The decoded files are gitignored; only the .b64 sources are committed.
-
 ## What is NOT done: the deploy itself — blocked by Vercel authorization
 
 `create_project` (with and without `teamId`) returns 403:
@@ -85,3 +73,91 @@ until this is cleared.
 - Recovery named by the API, authorize_team_access, is STILL not in the reviewed tool list (177 tools; only list_teams/get_team/list_team_members for teams). The reconnect did NOT switch the scope to personal.
 - Local re-verification on this retry: npm test 24/24 pass, dist/index.html present, vercel.json vite / npm run build / dist.
 - No project created, no deployment attempted, no URL exists. Secrets still missing: TURSO_DATABASE_URL + TURSO_AUTH_TOKEN, RESEND_API_KEY, BLOB_READ_WRITE_TOKEN optional.
+
+## Netlify port — built and verified locally 2026-11-24 ~14:06 CST (Vercel abandoned)
+
+Vercel is dead for this user: the personal account cannot be selected as a
+project destination anywhere in Vercel (web import also offers only the
+Overdue RAV3N's projects team), and the user cannot pay the $40 invoice.
+Netlify was chosen over Cloudflare Pages because it runs Node.js serverless
+functions, the same runtime as the Vercel port — Cloudflare Workers would
+have needed the libsql driver, Resend SDK and blob storage rewritten for
+the Workers runtime. Netlify free tier: 100 GB bandwidth, 125,000 function
+requests/month, 300 build minutes/month, no card required.
+
+What changed (all in this directory; the Vercel port still works unchanged):
+- `server/dispatch.ts` (new): the 61-action dispatch extracted from
+  `api/actions.ts` so Vercel and Netlify share one code path and cannot
+  drift. `api/actions.ts` is now a thin Vercel wrapper around it.
+- `netlify/functions/actions.mts` (new): modern Netlify default handler
+  (Web Request/Response), `export const config = { path: "/api/actions" }`,
+  so the API serves at /api/actions with no redirect rule. No new
+  dependency (`@netlify/functions` not added).
+- `netlify.toml` (new): base `.`, build `npm run migrate && npm run seed
+  && npm run build`, publish `dist`, functions `netlify/functions` with
+  `node_bundler = "esbuild"`, `external_node_modules =
+  ["@libsql/client", "@vercel/blob"]`, `included_files =
+  ["server/doorlist.db", "server/assets/**"]`, SPA fallback `/*` →
+  `/index.html` (force false, so real asset files are served as-is).
+- `server/db.ts`: in a serverless runtime (Lambda env vars present) the
+  local file DB is copied to /tmp first, because the code directory is
+  read-only; the bundled DB is found by trying `doorlist.db`,
+  `server/doorlist.db` and `../server/doorlist.db` relative to the module,
+  since bundlers flatten the layout. Turso still takes priority when set.
+- `server/actions-ported.ts`: email images are resolved with the same
+  candidate search (`assets/`, `server/assets/`, `../server/assets/`),
+  so the branded email keeps its logo and Soon on every host.
+- `tsconfig.json`: `include` extended to `api/**/*` and
+  `netlify/functions/**/*`.
+
+Why `external_node_modules` is required (found by testing, not guessing):
+an esbuild ESM bundle that inlines `@libsql/client` fails at import with
+`Dynamic require of "path" is not supported` (@neon-rs/load), and inlining
+`@vercel/blob` fails the same way via `jose` (`Dynamic require of
+"node:buffer"`). With both external, the bundle loads and runs. This is
+also what Netlify's docs recommend for native add-ons.
+
+Verified locally 2026-11-24 (no live URL yet — see blockers):
+- `npm test` 24/24 pass, `npx tsc --noEmit` clean, `npm run build` passes.
+- esbuild bundle of the Netlify function (same externals as netlify.toml)
+  invoked with real Request objects under a Lambda env var: getHealth
+  ok (database ok, indexer 0.56.0, epoch 39378, accounts 0, events 1,
+  tickets 0, referenceEvents 15), getTariConfig returns network esmeralda
+  and template
+  `template_f591690c285518baa387e7a92a0a606aeda279b932fa95fdf8cc4f6500fe2dee`,
+  listEvents returns the demo event, listReferenceEvents returns 15,
+  requestEmailCode refuses "Email is not configured yet" (no Resend key),
+  unknown action / bad JSON / GET 405 all correct, saveTariConfig write
+  round-trips on the /tmp copy (bundled DB untouched).
+- HTTP end-to-end simulation (dist served + function behind /api/actions):
+  GET / 200 with title Doorlist, JS asset 200, POST getHealth ok with
+  live indexer, getTariConfig ok, SPA fallback /tickets 200.
+- No headless browser is available in this environment, so the 390px
+  visual gate check was NOT done here — verify it on the live URL.
+
+What is NOT done: the deploy itself. No Netlify account is connected to
+this agent, there is no Netlify connector and no CLI token, and as a
+subagent I cannot drive the Netlify web UI. The code is pushed to GitHub
+(HeIsRav3n/doorlist, `app/` folder) — see below — and the deploy must be
+finished in the browser by the parent agent:
+1. Go to https://app.netlify.com, sign in as the user (no team needed;
+   a Netlify account can be created free with GitHub/Google, no card).
+2. Add new site → Import an existing project → GitHub → HeIsRav3n/doorlist.
+3. Base directory: `app`. Build command: `npm run migrate && npm run
+   seed && npm run build` (pre-filled from netlify.toml). Publish
+   directory: `dist`. Functions directory: `netlify/functions`.
+4. Environment variables (Site settings → Environment variables, scope
+   Functions): TURSO_DATABASE_URL + TURSO_AUTH_TOKEN (persistent DB),
+   RESEND_API_KEY (+ EMAIL_FROM, default officialdoorlist@gmail.com).
+   BLOB_READ_WRITE_TOKEN is optional (data-URL avatar fallback works).
+   Without Turso the live DB is the per-instance /tmp copy: the app works
+   end to end for testing, but signups/tickets do not survive a new
+   function instance. Without Resend, email signup refuses with "Email is
+   not configured yet" and no code is sent.
+5. Deploy, then verify the live URL: login gate, 390px no overflow, one
+   action round-trip, Live tab shows the Esmeralda template above.
+   Still unverified anywhere: Fontshare fonts and the Tari connector
+   (universe.tari.mw) loading, and Sapient wallet connect on a real phone.
+
+GitHub push for the Netlify port: HeIsRav3n/doorlist `app/` — see the
+push report for the commit hash. Template root untouched.

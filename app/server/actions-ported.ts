@@ -10,6 +10,9 @@ import type { BatchItem } from "drizzle-orm/batch";
 import * as schema from "./schema";
 import { Resend } from "resend";
 import { readFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import type { ActionContext, Db } from "./context";
 
 // The action registry: plain entries, no space-sdk wrapper. The Vercel
@@ -217,6 +220,23 @@ export function buildVerificationEmail(
 
 // Sends the branded verification email immediately through Resend,
 // with the Doorlist logo and Soon attached inline under the Content
+// Email images live at server/assets/ next to this module in source, but a
+// bundled serverless function flattens the layout: the bundle file sits at
+// the function root while included files keep their server/ prefix (or the
+// reverse). Try each layout and take the first file that exists, so the
+// branded email keeps its logo and Soon on every host.
+function assetFile(name: string): string {
+  const dir = path.dirname(fileURLToPath(import.meta.url));
+  for (const candidate of [
+    path.join(dir, "assets", name),
+    path.join(dir, "server", "assets", name),
+    path.join(dir, "..", "server", "assets", name),
+  ]) {
+    if (existsSync(candidate)) return candidate;
+  }
+  return path.join(dir, "assets", name);
+}
+
 // IDs the HTML points at (cid:doorlist-logo, cid:doorlist-soon).
 // Throws when RESEND_API_KEY is not set, so the caller can refuse the
 // request instead of creating a code nobody can receive.
@@ -230,8 +250,8 @@ async function sendVerificationEmail(
   const from = process.env.EMAIL_FROM ?? "officialdoorlist@gmail.com";
   const mail = buildVerificationEmail(value, expiresInMinutes);
   const [logo, soon] = await Promise.all([
-    readFile(new URL("./assets/logo-email.png", import.meta.url)),
-    readFile(new URL("./assets/soon-email.png", import.meta.url)),
+    readFile(assetFile("logo-email.png")),
+    readFile(assetFile("soon-email.png")),
   ]);
   const resend = new Resend(apiKey);
   const { error } = await resend.emails.send({
