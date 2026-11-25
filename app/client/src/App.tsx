@@ -1867,18 +1867,31 @@ function IndexerStatusStrip() {
               key={n.network}
               className="rounded-2xl bg-[var(--surface-2)] px-3 py-2 text-[13px] leading-snug sm:text-sm"
             >
-              <span className="font-bold capitalize">{n.network}</span>
-              {n.ok ? (
+              <p className="flex items-center gap-2">
+                <span
+                  aria-hidden="true"
+                  className="dl-live-dot inline-block h-2 w-2 shrink-0 rounded-full"
+                  style={{ background: n.ok ? "var(--lime)" : "var(--accent)" }}
+                />
+                <span className="font-bold capitalize">{n.network}</span>
                 <span className="text-[var(--dim)]">
-                  {" "}
-                  · reachable · indexer {n.version || "live"}
-                  {n.currentEpoch !== null ? ` · epoch ${n.currentEpoch}` : ""}
+                  {n.ok ? "reachable" : "not answering"}
                 </span>
-              ) : (
-                <span className="text-[var(--dim)]">
-                  {" "}
-                  · not answering right now
-                </span>
+              </p>
+              {n.ok && (
+                <p className="mt-0.5 text-[var(--dim)]">
+                  <span className="whitespace-nowrap">
+                    indexer {n.version || "live"}
+                  </span>
+                  {n.currentEpoch !== null && (
+                    <>
+                      {" · "}
+                      <span className="whitespace-nowrap">
+                        epoch {n.currentEpoch}
+                      </span>
+                    </>
+                  )}
+                </p>
               )}
             </div>
           ))}
@@ -3864,9 +3877,9 @@ function PlayView() {
       <SectionTitle>Soon style</SectionTitle>
       <div className="dl-zoom rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-4">
         <p className="text-sm leading-relaxed text-[var(--dim)]">
-          Three Soons, one door host. Pick the look you like and that
-          Soon stands in the bottom left corner on every screen, saved
-          on this device.
+          Soon, your door host, stands in the bottom left corner on
+          every screen. He is the real portrait, transparent, waving
+          and holding a gold ticket.
         </p>
         <div className="mt-3">
           <SoonStylePicker />
@@ -5630,7 +5643,7 @@ function TariTab() {
           {(indexerQ.data?.networks ?? []).map((n) => (
             <div key={n.network} className="rounded-2xl border border-[var(--border)] p-3">
               <p className="font-display text-base font-bold">{n.network === "mainnet" ? "Mainnet" : "Esmeralda"}</p>
-              {n.ok ? (<p className="mt-2 text-sm">Live · epoch {n.currentEpoch ?? "unknown"}</p>) : (<p className="mt-2 text-sm" style={{ color: "var(--accent)" }}>Unreachable right now. {n.error}</p>)}
+              {n.ok ? (<p className="mt-2 text-sm">Live · <span className="whitespace-nowrap">epoch {n.currentEpoch ?? "unknown"}</span></p>) : (<p className="mt-2 text-sm" style={{ color: "var(--accent)" }}>Unreachable right now. {n.error}</p>)}
             </div>
           ))}
         </div>
@@ -7050,14 +7063,6 @@ function ProfileSheet({
   });
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleteMsg, setDeleteMsg] = useState("");
-  const healthQ = useQuery({
-    queryKey: ["health"],
-    queryFn: () => api.getHealth({}),
-  });
-  const tariConfigQ = useQuery({
-    queryKey: ["tari-config"],
-    queryFn: () => api.getTariConfig({}),
-  });
   const deleteAccount = useMutation({
     mutationFn: async () => await api.deleteAccount({}),
     onSuccess: () => {
@@ -7250,9 +7255,8 @@ function ProfileSheet({
           <div className="dl-zoom rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-4">
             <p className="text-sm font-bold">Soon, your door host</p>
             <p className="mt-1 text-sm leading-relaxed text-[var(--dim)]">
-              Pick which Soon stands in the bottom left corner. Your pick
-              is saved on this device and shows on every screen. In every
-              style, tap Soon to make him small or big, and tap the blue
+              Soon stands in the bottom left corner on every screen.
+              Tap Soon to make him small or big, and tap the blue
               gem on his belly for his welcome words.
             </p>
             <div className="mt-3">
@@ -7306,109 +7310,6 @@ function ProfileSheet({
             {deleteMsg && (
               <p className="mt-2 text-sm font-medium" role="status">
                 {deleteMsg}
-              </p>
-            )}
-          </div>
-          <div className="dl-zoom rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-4">
-            <p className="text-sm font-bold">App status</p>
-            {healthQ.isPending ? (
-              <p className="mt-1 text-sm text-[var(--dim)]">Checking the app…</p>
-            ) : healthQ.data ? (
-              <>
-                <ul className="mt-1 space-y-1 text-sm leading-relaxed text-[var(--dim)]">
-                  <li>
-                    <span className="dl-live-dot mr-2 inline-block h-2 w-2 rounded-full" style={{ background: "var(--lime)" }} aria-hidden="true" />
-                    Database working · {healthQ.data.accounts} accounts ·{" "}
-                    {healthQ.data.events} events · {healthQ.data.tickets} tickets ·{" "}
-                    {healthQ.data.referenceEvents} listings around the world
-                  </li>
-                  <li>
-                    <span className="dl-live-dot mr-2 inline-block h-2 w-2 rounded-full" style={{ background: healthQ.data.indexerOk ? "var(--lime)" : "var(--accent)" }} aria-hidden="true" />
-                    {healthQ.data.indexerOk
-                      ? `Tari mainnet indexer answering · version ${healthQ.data.indexerVersion || "unknown"}${healthQ.data.epoch !== null ? ` · epoch ${healthQ.data.epoch}` : ""}`
-                      : "Tari mainnet indexer is not answering right now. Tickets and events in Doorlist still work."}
-                  </li>
-                  <li>
-                    Checked{" "}
-                    {new Date(healthQ.data.checkedAt).toLocaleTimeString([], {
-                      hour: "numeric",
-                      minute: "2-digit",
-                    })}
-                  </li>
-                </ul>
-                <p className="mt-3 text-sm font-bold">Launch status</p>
-                <ul className="mt-1 space-y-1 text-sm leading-relaxed text-[var(--dim)]">
-                  <li>
-                    <span className="mr-2 inline-block h-2 w-2 rounded-full" style={{ background: "var(--lime)" }} aria-hidden="true" />
-                    Joining works both ways: email with a six digit code, or a
-                    Tari wallet. Login asks for your user tag and PIN, or your
-                    wallet.
-                  </li>
-                  <li>
-                    <span className="mr-2 inline-block h-2 w-2 rounded-full" style={{ background: "var(--lime)" }} aria-hidden="true" />
-                    Email codes are delivered by your own Muse agent from
-                    officialdoorlist@gmail.com. Codes live for ten minutes,
-                    allow five tries, and work once.
-                  </li>
-                  <li>
-                    <span
-                      className="mr-2 inline-block h-2 w-2 rounded-full"
-                      style={{
-                        background: tariConfigQ.data?.config?.componentAddress
-                          ? "var(--lime)"
-                          : "#e9b32c",
-                      }}
-                      aria-hidden="true"
-                    />
-                    {tariConfigQ.data?.config?.componentAddress
-                      ? `Ticket template published on ${tariConfigQ.data.config.network}, and an on-chain event component exists. Tickets bought through that component can settle on chain.`
-                      : tariConfigQ.data?.config?.templateAddress
-                        ? `Ticket template published on ${tariConfigQ.data.config.network}. No on-chain event yet, so tickets are still Doorlist records: they settle on chain only once an event component is created and a ticket is bought through it.`
-                        : "Ticket template not published yet. Tickets are Doorlist records for now: buying, QR check in, collectibles, refunds and resale all work in the app, and nothing has moved on chain yet."}
-                  </li>
-                  <li>
-                    <span
-                      className="mr-2 inline-block h-2 w-2 rounded-full"
-                      style={{
-                        background: tariConfigQ.data?.config?.tariPaymentAddress
-                          ? "var(--lime)"
-                          : "#e9b32c",
-                      }}
-                      aria-hidden="true"
-                    />
-                    {tariConfigQ.data?.config?.tariPaymentAddress
-                      ? "A Tari payment address is saved, so wallet buys can pay through Sapient and record the transaction."
-                      : "No Tari payment address saved yet. Wallet buys still get their 25% off and are recorded in Doorlist, with no on chain payment."}
-                  </li>
-                  <li>
-                    <span className="mr-2 inline-block h-2 w-2 rounded-full" style={{ background: "#e9b32c" }} aria-hidden="true" />
-                    The live demo event on Discover is the real test door:
-                    tickets sold there are the first real sales, and the
-                    count above is the true one.
-                  </li>
-                </ul>
-                <button
-                  type="button"
-                  aria-label="Check the app status again"
-                  disabled={healthQ.isFetching}
-                  onClick={() => void healthQ.refetch()}
-                  className="dl-press mt-3 rounded-full border border-[var(--border)] px-4 py-2 text-sm font-bold"
-                >
-                  {healthQ.isFetching ? "Checking…" : "Check again"}
-                </button>
-              </>
-            ) : (
-              <p className="mt-1 text-sm text-[var(--dim)]">
-                The status check did not answer.{" "}
-                <button
-                  type="button"
-                  aria-label="Try the app status check again"
-                  onClick={() => void healthQ.refetch()}
-                  className="font-bold underline"
-                  style={{ color: "var(--text)" }}
-                >
-                  Try again
-                </button>
               </p>
             )}
           </div>

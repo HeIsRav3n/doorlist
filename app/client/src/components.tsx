@@ -8,7 +8,6 @@ import coverSummit from "./assets/cover-summit.webp";
 import coverDay from "./assets/cover-day.webp";
 import coverMeetup from "./assets/cover-meetup.webp";
 import soonImg from "./assets/soon-real.webp";
-import soonGlossyImg from "./assets/soon-glossy.webp";
 // The map library (MapLibre plus its own React copy, about 1.2 MB of
 // the bundle) is only ever reached through a dynamic import inside
 // VenueMap, so its code does not run at cold launch: it loads the
@@ -41,30 +40,21 @@ export const COVERS = {
 export type CoverKey = keyof typeof COVERS;
 export const HERO = heroNight;
 export const SOON_IMG = soonImg;
-export const SOON_GLOSSY_IMG = soonGlossyImg;
 
-/** Soon styles. The member picks which Soon stands in the bottom
-    left corner, and the pick is a device preference in local storage
-    (dl_soon_style), never a data row, so it applies on every screen
-    at once, the gate included. Three looks, each its own artwork:
-    "real" is the exact portrait the owner supplied, "glossy" is a
-    shiny 3D film style portrait drawn for Doorlist, and "flat" is a
-    simple drawn Soon built as inline SVG in this file. */
-export type SoonStyle = "real" | "glossy" | "flat";
+/** Soon has one look: the exact portrait the owner supplied,
+    transparent, waving and holding a gold ticket. The style is
+    still read from the device preference in local storage
+    (dl_soon_style) so an older saved pick of a removed style
+    falls back to this one, never a data row, and it applies on
+    every screen at once, the gate included. */
+export type SoonStyle = "real";
 
 export const SOON_STYLES: { key: SoonStyle; label: string; note: string }[] = [
   { key: "real", label: "Real portrait", note: "The true portrait, every scale and spot" },
-  { key: "glossy", label: "Glossy 3D", note: "Shiny and smooth, like a film star" },
-  { key: "flat", label: "Flat and simple", note: "A clean drawn Soon, light and bright" },
 ];
 
 export function readSoonStyle(): SoonStyle {
-  try {
-    const v = window.localStorage.getItem("dl_soon_style");
-    return v === "glossy" || v === "flat" ? v : "real";
-  } catch {
-    return "real";
-  }
+  return "real";
 }
 
 /** The member's Soon style, shared by the corner and every picker.
@@ -94,127 +84,31 @@ export function useSoonStyle(): [SoonStyle, (s: SoonStyle) => void] {
   return [style, setStyle];
 }
 
-/** Flat Soon: a simple drawn turtle in pure SVG, no image file. Same
-    character as the portrait: green skin, head spots, cream shell
-    plates, purple woven sash, the blue gem with gold trim on his
-    belly and a gold ticket in his hand. His waving arm rocks on its
-    shoulder and two eyelids blink over his eyes through the shared
-    dl-soon keyframes (theme.css gives the SVG pieces their
-    transform boxes). All motion stops under prefers reduced motion. */
-export function SoonFlat() {
-  return (
-    <svg
-      viewBox="0 0 300 440"
-      className="block h-full w-full"
-      role="img"
-      aria-label="Soon, the Tari turtle, drawn in a simple flat style, waving and holding a gold ticket"
-    >
-      {/* legs and feet */}
-      <rect x="102" y="360" width="36" height="58" rx="15" fill="#69a84f" />
-      <rect x="162" y="360" width="36" height="58" rx="15" fill="#69a84f" />
-      <ellipse cx="116" cy="424" rx="26" ry="10" fill="#5c9a45" />
-      <ellipse cx="184" cy="424" rx="26" ry="10" fill="#5c9a45" />
-      {/* shell rim and belly */}
-      <ellipse cx="150" cy="256" rx="118" ry="118" fill="#4e7d3a" />
-      <ellipse cx="150" cy="262" rx="92" ry="102" fill="#ecdcb0" />
-      <path d="M72 216 q78 22 156 0" stroke="#d5c08c" strokeWidth="4" fill="none" />
-      <path d="M64 264 q86 22 172 0" stroke="#d5c08c" strokeWidth="4" fill="none" />
-      <path d="M76 312 q74 20 148 0" stroke="#d5c08c" strokeWidth="4" fill="none" />
-      <path d="M150 168 v188" stroke="#d5c08c" strokeWidth="4" />
-      {/* the arm that holds the ticket */}
-      <path d="M236 208 q22 30 10 64 l-13 2 q-9 -36 -7 -62 Z" fill="#69a84f" />
-      <g transform="rotate(-8 256 246)">
-        <rect x="220" y="220" width="76" height="50" rx="7" fill="#f5c542" stroke="#d99a16" strokeWidth="2" />
-        <line x1="240" y1="224" x2="240" y2="266" stroke="#d99a16" strokeWidth="2" strokeDasharray="4 4" />
-        <text x="248" y="243" fontFamily="Space Grotesk, sans-serif" fontSize="12" fontWeight="700" fill="#7a5200">GOLD</text>
-        <text x="248" y="259" fontFamily="Space Grotesk, sans-serif" fontSize="12" fontWeight="700" fill="#7a5200">TICKET</text>
-      </g>
-      <circle cx="234" cy="276" r="14" fill="#69a84f" />
-      {/* purple woven sash */}
-      <path d="M86 186 L218 322 L188 350 L58 216 Z" fill="#6c3fa0" />
-      <path d="M92 202 L208 322" stroke="#59327f" strokeWidth="4" />
-      <path d="M76 208 L190 338" stroke="#59327f" strokeWidth="4" />
-      {/* the blue gem with gold trim, on his belly over the sash */}
-      <polygon points="150,258 180,288 150,320 120,288" fill="#e8b93c" stroke="#c9930a" strokeWidth="2" />
-      <polygon points="150,268 170,288 150,310 130,288" fill="#2f7fe0" />
-      <path d="M130 288 h40 M150 268 v42 M139 278 l22 20 M161 278 l-22 20" stroke="#9fd0ff" strokeWidth="1.6" opacity="0.7" />
-      {/* the waving arm */}
-      <g className="dl-soon-arm-wave">
-        <path d="M60 214 q-18 -50 2 -94 l12 -4 q15 42 13 88 Z" fill="#69a84f" />
-        <rect x="48" y="72" width="10" height="26" rx="5" fill="#69a84f" />
-        <rect x="63" y="64" width="10" height="32" rx="5" fill="#69a84f" />
-        <rect x="78" y="72" width="10" height="26" rx="5" fill="#69a84f" />
-        <circle cx="68" cy="106" r="18" fill="#69a84f" />
-      </g>
-      {/* head */}
-      <circle cx="150" cy="106" r="62" fill="#79b657" />
-      <ellipse cx="118" cy="58" rx="10" ry="6" fill="#5c9a45" opacity="0.85" />
-      <ellipse cx="150" cy="48" rx="12" ry="7" fill="#5c9a45" opacity="0.85" />
-      <ellipse cx="182" cy="58" rx="10" ry="6" fill="#5c9a45" opacity="0.85" />
-      <ellipse cx="100" cy="130" rx="11" ry="6" fill="#8fce6e" opacity="0.7" />
-      <ellipse cx="200" cy="130" rx="11" ry="6" fill="#8fce6e" opacity="0.7" />
-      <path d="M111 82 q12 -7 24 -1" stroke="#4e7d3a" strokeWidth="4" fill="none" strokeLinecap="round" />
-      <path d="M165 81 q12 -6 24 1" stroke="#4e7d3a" strokeWidth="4" fill="none" strokeLinecap="round" />
-      {/* eyes, with lids that blink */}
-      <ellipse cx="124" cy="103" rx="13" ry="15" fill="#ffffff" />
-      <ellipse cx="176" cy="103" rx="13" ry="15" fill="#ffffff" />
-      <circle cx="124" cy="106" r="8.5" fill="#5b3a1e" />
-      <circle cx="176" cy="106" r="8.5" fill="#5b3a1e" />
-      <circle cx="124" cy="106" r="4.4" fill="#1d150e" />
-      <circle cx="176" cy="106" r="4.4" fill="#1d150e" />
-      <circle cx="121" cy="101" r="2.6" fill="#ffffff" />
-      <circle cx="173" cy="101" r="2.6" fill="#ffffff" />
-      <ellipse className="dl-soon-eye-lid" cx="124" cy="103" rx="13.5" ry="15.5" fill="#79b657" />
-      <ellipse className="dl-soon-eye-lid" cx="176" cy="103" rx="13.5" ry="15.5" fill="#79b657" />
-      <circle cx="143" cy="125" r="2.1" fill="#4e7d3a" />
-      <circle cx="157" cy="125" r="2.1" fill="#4e7d3a" />
-      <path d="M128 139 q22 16 44 0" stroke="#3d6128" strokeWidth="5" fill="none" strokeLinecap="round" />
-    </svg>
-  );
-}
-
-/** The Soon style picker: three looks side by side, the current one
-    ringed. Picking one saves it on the device and the corner Soon
-    changes at once, on every screen. */
+/** Soon has one look now, the real portrait, so there is nothing
+    to pick. This shows that one Soon so the member can see which
+    host stands in the bottom left corner. */
 export function SoonStylePicker() {
-  const [style, setStyle] = useSoonStyle();
+  // The list holds exactly one style; the assertion is safe by
+  // construction of SOON_STYLES above.
+  const o = SOON_STYLES[0]!;
   return (
-    <div className="grid grid-cols-3 gap-2">
-      {SOON_STYLES.map((o) => (
-        <button
-          key={o.key}
-          type="button"
-          aria-label={`Show Soon in the ${o.label} style in the bottom left corner`}
-          aria-pressed={style === o.key}
-          onClick={() => setStyle(o.key)}
-          className="flex min-w-0 flex-col items-center gap-1.5 dl-zoom rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-2 min-[420px]:p-3"
-          style={{ outline: style === o.key ? "3px solid var(--accent)" : "none" }}
-        >
-          <span className="block h-20 w-14 overflow-hidden rounded-xl">
-            {o.key === "real" && (
-              <img src={soonImg} alt="" className="block h-full w-full object-cover" />
-            )}
-            {o.key === "glossy" && (
-              <img src={soonGlossyImg} alt="" className="block h-full w-full object-cover" />
-            )}
-            {o.key === "flat" && <SoonFlat />}
-          </span>
-          <span className="text-xs leading-tight font-bold">{o.label}</span>
-          <span className="text-center text-[11px] leading-tight text-[var(--dim)]">{o.note}</span>
-        </button>
-      ))}
+    <div className="flex min-w-0 flex-col items-center gap-1.5 dl-zoom rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-2 min-[420px]:p-3">
+      <span className="block h-20 w-14 overflow-hidden rounded-xl">
+        <img src={soonImg} alt="" className="block h-full w-full object-cover" />
+      </span>
+      <span className="text-xs leading-tight font-bold">{o.label}</span>
+      <span className="text-center text-[11px] leading-tight text-[var(--dim)]">{o.note}</span>
     </div>
   );
 }
 
 /** Soon, the Tari turtle, Doorlist door host, living in the bottom
     left corner of the app, on the welcome gate and on every screen
-    after joining. He wears whichever style the member picked (see
-    SOON_STYLES above): the exact supplied portrait, the glossy 3D
-    portrait, or the flat drawn Soon. In every style the figure sways
-    in perspective while he breathes and bobs, and the portrait and
-    flat styles also wave and blink. The ticket stays exactly where
-    each artwork puts it, in his hand: it is never copied, lifted or
+    after joining. He is the exact supplied portrait, transparent,
+    waving and holding a gold ticket. The figure sways
+    in perspective while he breathes and bobs, and the portrait
+    also waves and blinks. The ticket stays exactly where
+    the artwork puts it, in his hand: it is never copied, lifted or
     overlaid.
 
     Tapping Soon himself toggles him between full size and a small
@@ -225,17 +119,17 @@ export function SoonStylePicker() {
     covered mid read; a tap tuck always wins over that. Tapping the blue gem on his
     belly toggles the Welcome to Doorlist chat box: tap the gem to
     bring the text out, tap the gem again or tap the box itself to
-    hide it. The gem tap target sits over the gem in each style. On
+    hide it. The gem tap target sits over the gem. On
     wide screens the box floats above him; on phone widths it sits
     beside his head instead, so neither he nor the box ever covers
     the gate join buttons or the Login link underneath them.
 
-    Nothing is overlaid on him in any style: no badge, no second
+    Nothing is overlaid on him: no badge, no second
     ticket, no extra lettering. The corner sits clear of the bottom
     nav (aboveNav lifts it above the nav bar), and full screen sheets
     open over it. At full size he is 174px wide on wide screens and
-    118px on phone widths. The size and style choices are device
-    preferences in local storage, never data rows.
+    118px on phone widths. The size choice is a device
+    preference in local storage, never a data row.
 
     He never covers content at rest, in two parts. Every
     scrollable screen reserves his full standing height as bottom
@@ -296,7 +190,6 @@ function paintsInZone(
 
 export function SoonCorner({ aboveNav = false }: { aboveNav?: boolean }) {
   const [bubbleOn, setBubbleOn] = useState(false);
-  const [soonStyle] = useSoonStyle();
   const [tucked, setTucked] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem("dl_soon_tucked") === "1";
@@ -348,12 +241,7 @@ export function SoonCorner({ aboveNav = false }: { aboveNav?: boolean }) {
         : vw <= 640
           ? Math.min(118, vw * 0.32)
           : Math.min(174, vw * 0.44);
-    const ratio =
-      soonStyle === "real"
-        ? 1710 / 1157
-        : soonStyle === "glossy"
-          ? 1850 / 1120
-          : 440 / 300;
+    const ratio = 1710 / 1157;
     const fullH = fullW * ratio;
     const btnRect = btn.getBoundingClientRect();
     const zone = {
@@ -474,19 +362,9 @@ export function SoonCorner({ aboveNav = false }: { aboveNav?: boolean }) {
     });
   };
 
-  // Where the blue gem sits in each artwork, as a tap target over it.
-  const gemSpot =
-    soonStyle === "real"
-      ? { left: "38%", top: "59%", width: "24%", height: "12%" }
-      : soonStyle === "glossy"
-        ? { left: "37%", top: "56%", width: "26%", height: "16%" }
-        : { left: "36%", top: "55%", width: "28%", height: "17%" };
-  const aspect =
-    soonStyle === "real"
-      ? "1157 / 1710"
-      : soonStyle === "glossy"
-        ? "1120 / 1850"
-        : "300 / 440";
+  // Where the blue gem sits in the portrait, as a tap target over it.
+  const gemSpot = { left: "38%", top: "59%", width: "24%", height: "12%" };
+  const aspect = "1157 / 1710";
 
   return (
     <div
@@ -534,44 +412,29 @@ export function SoonCorner({ aboveNav = false }: { aboveNav?: boolean }) {
         >
           <span className="dl-soon-figure relative block h-full w-full">
             <span className="dl-soon-breathe relative block h-full w-full">
-              {soonStyle === "real" && (
-                <>
-                  <img
-                    src={soonImg}
-                    alt=""
-                    draggable={false}
-                    className="block h-full w-full select-none"
-                  />
-                  <img
-                    src={soonImg}
-                    alt=""
-                    aria-hidden="true"
-                    draggable={false}
-                    className="dl-soon-layer dl-soon-wave select-none"
-                  />
-                  <span
-                    aria-hidden="true"
-                    className="dl-soon-lid"
-                    style={{ left: "24.5%", top: "12.5%", width: "17%", height: "11.5%" }}
-                  />
-                  <span
-                    aria-hidden="true"
-                    className="dl-soon-lid"
-                    style={{ left: "56.5%", top: "12%", width: "17%", height: "11.5%" }}
-                  />
-                </>
-              )}
-              {soonStyle === "glossy" && (
-                <span className="block h-full w-full overflow-hidden rounded-[16%] shadow-xl ring-1 ring-white/25">
-                  <img
-                    src={soonGlossyImg}
-                    alt=""
-                    draggable={false}
-                    className="block h-full w-full select-none"
-                  />
-                </span>
-              )}
-              {soonStyle === "flat" && <SoonFlat />}
+              <img
+                src={soonImg}
+                alt=""
+                draggable={false}
+                className="block h-full w-full select-none"
+              />
+              <img
+                src={soonImg}
+                alt=""
+                aria-hidden="true"
+                draggable={false}
+                className="dl-soon-layer dl-soon-wave select-none"
+              />
+              <span
+                aria-hidden="true"
+                className="dl-soon-lid"
+                style={{ left: "24.5%", top: "12.5%", width: "17%", height: "11.5%" }}
+              />
+              <span
+                aria-hidden="true"
+                className="dl-soon-lid"
+                style={{ left: "56.5%", top: "12%", width: "17%", height: "11.5%" }}
+              />
             </span>
           </span>
         </button>
