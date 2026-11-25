@@ -39,6 +39,11 @@ mapsDirectionsUrl,
 mapsSearchUrl,
 } from "./map_helpers.mjs";
 import { decodeQrImageData, getBarcodeDetector } from "./qr-scan";
+import {
+  buildBuyTicketInstruction,
+  buildCreateEventInstruction,
+  buildWithdrawInstruction,
+} from "./tari-instructions";
 import type { PlaceRef } from "./components";
 
 type EventT = ApiResponse<typeof api, "listEvents">["events"][number];
@@ -5247,10 +5252,14 @@ function findComponentAddressIn(value: unknown): string {
     the template's buy method takes the payment as a bucket, so the
     money reaches it either as a stealth withdrawal
     (withdrawStealthAndExecute, the revealed bucket lands on the
-    workspace at id 1) or, when the buyer holds only a revealed
+    workspace at id 0) or, when the buyer holds only a revealed
     balance, as a plain account withdraw whose output is put on the
     workspace at key 0 and handed to buy from there. Either way the
-    transaction id returned is the one Sapient returned. */
+    transaction id returned is the one Sapient returned. Every
+    instruction is built by ./tari-instructions, in the wallet's own
+    shape: CallMethod with { call: { Address } }, and every argument
+    a { Literal } of its CBOR bytes (raw strings and numbers do not
+    deserialize). */
 async function payOnChainBuyTicket(
   amountTari: number,
   componentAddress: string,
@@ -5290,13 +5299,9 @@ async function payOnChainBuyTicket(
       amount: rawAmount,
       workspaceVarName: "payment",
       followUpInstructions: [
-        {
-          CallMethod: {
-            call: { Address: componentAddress },
-            method: "buy",
-            args: [{ Workspace: { id: 1, offset: null } }],
-          },
-        },
+        // The revealed bucket lands on the workspace at id 0 (the
+        // integration docs name id 0 for withdrawStealthAndExecute).
+        buildBuyTicketInstruction(componentAddress, 0),
       ],
       relatedComponents: [componentAddress],
       maxFee: "200000",
@@ -5308,21 +5313,9 @@ async function payOnChainBuyTicket(
   const submitted = await runTransactionRequest(p, {
     kind: "instructions",
     instructions: [
-      {
-        CallMethod: {
-          call: { Address: account },
-          method: "withdraw",
-          args: [tari.resourceAddress, rawAmount],
-        },
-      },
+      buildWithdrawInstruction(account, tari.resourceAddress, rawAmount),
       { PutLastInstructionOutputOnWorkspace: { key: 0 } },
-      {
-        CallMethod: {
-          call: { Address: componentAddress },
-          method: "buy",
-          args: [{ Workspace: { id: 0, offset: null } }],
-        },
-      },
+      buildBuyTicketInstruction(componentAddress, 0),
     ],
     maxFee: "200000",
   });
@@ -5459,26 +5452,27 @@ function TariTab() {
         return;
       }
       const account = await getConnectedAccountComponent();
+      // Built by ./tari-instructions in the wallet's own shape:
+      // CallFunction { address (bare hex), function, args }, every
+      // argument a { Literal } of its CBOR bytes. The old inline
+      // shape ({ call: { Address }, ... } with raw arguments) is what
+      // the dry run rejected with "data did not match any variant of
+      // untagged enum TransactionInput".
       const instructions = [
-        {
-          CallFunction: {
-            call: { Address: tpl },
-            function: "create_event",
-            args: [
-              "Doorlist Live Demo - First Door",
-              "10000000",
-              10,
-              saleStart,
-              DEMO_SALE_END_EPOCH,
-              DEMO_EVENT_EPOCH,
-              DEMO_REFUND_DEADLINE_EPOCH,
-              account,
-              account,
-              8000,
-              2000,
-            ],
-          },
-        },
+        buildCreateEventInstruction({
+          templateAddress: tpl,
+          eventName: "Doorlist Live Demo - First Door",
+          priceMicroTari: "10000000",
+          capacity: 10,
+          saleStartEpoch: saleStart,
+          saleEndEpoch: DEMO_SALE_END_EPOCH,
+          eventEpoch: DEMO_EVENT_EPOCH,
+          refundDeadlineEpoch: DEMO_REFUND_DEADLINE_EPOCH,
+          organiserComponent: account,
+          venueComponent: account,
+          organiserBps: 8000,
+          venueBps: 2000,
+        }),
       ];
       const p = await ensureTariConnector();
       if (!p || p.isAvailable === false) {

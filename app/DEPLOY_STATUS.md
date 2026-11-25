@@ -1,5 +1,31 @@
 # Doorlist on Vercel — build status (2026-11-24)
 
+## On-chain create-event dry-run fix 2026-11-25
+
+The "Create demo event on chain" dry run failed before anything was
+submitted: "JSON deserialization failed: data did not match any
+variant of untagged enum TransactionInput". Root cause, two shape
+errors in the instruction the app sent: CallFunction was built as
+{ call: { Address: tpl }, function, args } but the wallet reads
+{ address (bare 64-hex), function, args }; and the arguments were
+raw JSON values (string, number, address string) where the wallet
+reads InstructionArg values, i.e. every literal as
+{ Literal: "<hex of its CBOR bytes>" }. New client/src/tari-instructions.ts
+builds the instructions in the wallet's own shape (CBOR hand encoder:
+string = text, integer/Amount = uint, component = tag 128 + 32 bytes,
+resource = tag 131 + 32 bytes), and App.tsx uses it for create_event
+and for both buy paths (withdraw args are literals now; the stealth
+buy references the revealed bucket at workspace id 0, per the
+integration docs, not id 1). An otl_ address passed where a component
+belongs is now refused with a plain error instead of the cryptic
+deserialization message. Verified against the real Rust types:
+the exact generated JSON deserializes as
+tari_ootle_transaction::Instruction and round-trips identically, its
+literals CBOR-decode back to the template's arguments, and the old
+payload is rejected. Tests 64/64 (52 + 12 new), typecheck clean,
+build clean. Nothing was submitted on chain; the user retries the
+same tap on Render once this deploy lands.
+
 ## Security audit 2026-11-25 (internal audit, NOT third-party)
 
 Full report: `SECURITY_AUDIT.md`. Fixed 2 Critical + 4 High + 2 Medium
