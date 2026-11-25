@@ -1,3 +1,38 @@
+## Discover and Live in plain words 2026-11-25
+
+User: "make it more easy to use, both live & discover. layman style".
+Wording + arrangement pass only, no redesign, no data, price, auth,
+on-chain or email change.
+Discover: greeting keeps "Hi <name>", plus one plain line "Pick an
+event, buy a ticket, show the code at the door."; search placeholder
+is now "Search for an event, a place, or an area…"; every event card
+shows what/when/where, tickets left and price at a glance, plus a big
+"Buy ticket" button (or "Sold out" when none are left) — the card
+itself is now a div with keyboard support instead of a nested button.
+Live: top of the tab is now three plain status lines with green/red
+dots — "Doorlist is live on Tari", "Demo event is on Tari" / "Demo
+event is not on Tari yet", "Your wallet is connected" / "Your wallet
+is not connected". Headings renamed in plain English: "Network
+activity" → "What's happening on Tari" (with "This is Tari's live
+record. It updates by itself."), "Indexer" → "Tari network",
+"Template" → "Doorlist on Tari", "On-chain event" → "Demo event on
+Tari", "Sapient wallet" → "Your Tari wallet". Template/component
+addresses, publish epoch and fee, indexer version and epoch numbers,
+recent transaction hashes and manual lookups now sit behind closed
+"Details" / "Advanced" sections. "Create demo event on chain" is now
+"Put the demo event on Tari", with "This puts the demo event on Tari.
+You approve it in your wallet first, and your wallet shows the fee
+before you approve." underneath; the continue-anyway button stays,
+with a one-sentence plain explainer. Ticket copy is plain too:
+"Paid tickets are real tickets on Tari", and app-record tickets read
+"This ticket is saved in Doorlist, not a real ticket on Tari yet."
+All controls kept: Refresh, Copy, View on indexer, wallet
+connect/disconnect, create, lookups. Tests 94/94 (88 + 6 new
+layman-copy tests), typecheck clean, build clean, headless check at
+390px and 1440px: 0px overflow on Discover and Live, no new console
+errors (only the pre-existing sandbox-proxy blocks for Fontshare and
+the Tari connector).
+
 # Doorlist on Vercel — build status (2026-11-24)
 
 ## On-chain create dry-run, second blocker: wallet could not reach the indexer 2026-11-25

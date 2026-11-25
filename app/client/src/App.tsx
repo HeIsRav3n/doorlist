@@ -1855,11 +1855,11 @@ function IndexerStatusStrip() {
                   : "var(--accent)",
             }}
           />
-          Live indexers
+          Tari network
         </p>
         <button
           type="button"
-          aria-label="Refresh the live indexer status"
+          aria-label="Refresh the live Tari network status"
           disabled={statusQ.isFetching}
           onClick={() => statusQ.refetch()}
           className="dl-press rounded-full border border-[var(--border)] px-3 py-1.5 text-xs font-bold"
@@ -1868,12 +1868,12 @@ function IndexerStatusStrip() {
         </button>
       </div>
       {statusQ.isPending && (
-        <p className="mt-2 text-sm text-[var(--dim)]">Reading the indexers…</p>
+        <p className="mt-2 text-sm text-[var(--dim)]">Checking Tari network…</p>
       )}
       {statusQ.isError && (
         <p className="mt-2 text-sm text-[var(--dim)]">
-          The status check did not come back. Tap Refresh to try the
-          indexers again.
+          The status check did not come back. Tap Refresh to try
+          Tari network again.
         </p>
       )}
       {nets.length > 0 && (
@@ -1891,13 +1891,13 @@ function IndexerStatusStrip() {
                 />
                 <span className="font-bold capitalize">{n.network}</span>
                 <span className="text-[var(--dim)]">
-                  {n.ok ? "reachable" : "not answering"}
+                  {n.ok ? "working" : "not answering"}
                 </span>
               </p>
               {n.ok && (
                 <p className="mt-0.5 text-[var(--dim)]">
                   <span className="whitespace-nowrap">
-                    indexer {n.version || "live"}
+                    Tari network {n.version || "live"}
                   </span>
                   {n.currentEpoch !== null && (
                     <>
@@ -1915,8 +1915,8 @@ function IndexerStatusStrip() {
       )}
       {statusQ.data && (
         <p className="mt-2 text-xs text-[var(--dim)]">
-          Checked {fmtTime(statusQ.data.checkedAt)} · read live from the
-          public indexers, nothing stored.
+          Checked {fmtTime(statusQ.data.checkedAt)} · read live from Tari,
+          nothing stored.
         </p>
       )}
     </div>
@@ -1969,6 +1969,9 @@ function Discover({
         <p className="mt-1 text-sm text-[var(--dim)]">
           {today} · Good to see you.
         </p>
+        <p className="mt-1 text-sm">
+          Pick an event, buy a ticket, show the code at the door.
+        </p>
       </div>
 
       <div className="relative mt-4 dl-zoom overflow-hidden rounded-3xl">
@@ -1993,7 +1996,7 @@ function Discover({
       <div className="mt-4 flex gap-2">
         <input
           aria-label="Search events by name, venue or area"
-          placeholder="Search events, venues, areas…"
+          placeholder="Search for an event, a place, or an area…"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           className="min-w-0 flex-1 rounded-full border border-[var(--border)] bg-[var(--surface)] px-4 py-2 text-sm"
@@ -2087,13 +2090,21 @@ function Discover({
             (min, t) => (min === null || t.priceTari < min ? t.priceTari : min),
             null as number | null,
           );
+          const left = Math.max(0, ev.capacity - ev.sold);
           return (
-            <button
+            <div
               key={ev.id}
-              type="button"
+              role="button"
+              tabIndex={0}
               aria-label={`Open ${ev.title}`}
               onClick={() => onOpen(ev.id)}
-              className="flex h-full flex-col overflow-hidden dl-zoom rounded-3xl border border-[var(--border)] bg-[var(--surface)] text-left shadow-sm"
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  onOpen(ev.id);
+                }
+              }}
+              className="flex h-full cursor-pointer flex-col overflow-hidden dl-zoom rounded-3xl border border-[var(--border)] bg-[var(--surface)] text-left shadow-sm"
             >
               <div className="relative shrink-0">
                 <img
@@ -2113,7 +2124,7 @@ function Discover({
                 </span>
                 <span className="absolute right-3 bottom-3">
                   <Chip tone="lime">
-                    {ev.sold} in · {fmtTari(ev.revenueTari)} sold
+                    {ev.sold} ticket{ev.sold === 1 ? "" : "s"} sold
                   </Chip>
                 </span>
               </div>
@@ -2133,11 +2144,35 @@ function Discover({
                       : `From ${fmtTari(from)}`
                     : "Tickets at the door"}
                   <span className="ml-2 font-normal text-[var(--dim)]">
-                    {Math.max(0, ev.capacity - ev.sold)} of {ev.capacity} left
+                    {left} of {ev.capacity} tickets left
                   </span>
                 </p>
+                <button
+                  type="button"
+                  aria-label={
+                    left > 0
+                      ? `Buy a ticket for ${ev.title}`
+                      : `${ev.title} is sold out`
+                  }
+                  disabled={left === 0}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpen(ev.id);
+                  }}
+                  className="dl-press mt-3 w-full rounded-full px-4 py-2.5 text-sm font-bold"
+                  style={
+                    left > 0
+                      ? { background: "var(--accent)", color: "#fff" }
+                      : {
+                          background: "var(--surface-2)",
+                          color: "var(--dim)",
+                        }
+                  }
+                >
+                  {left > 0 ? "Buy ticket" : "Sold out"}
+                </button>
               </div>
-            </button>
+            </div>
           );
         })}
       </div>
@@ -2253,7 +2288,10 @@ function LiveFeed() {
     a.length > 20 ? `${a.slice(0, 10)}…${a.slice(-6)}` : a;
   return (
     <section>
-      <SectionTitle>Network activity</SectionTitle>
+      <SectionTitle>What&apos;s happening on Tari</SectionTitle>
+      <p className="mb-3 text-sm text-[var(--dim)]">
+        This is Tari&apos;s live record. It updates by itself.
+      </p>
       <div className="dl-zoom rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-4">
         <div className="flex items-center justify-between gap-3">
           <p className="flex items-center gap-2 text-sm font-semibold">
@@ -2264,39 +2302,44 @@ function LiveFeed() {
             />
             {feed
               ? feed.ok
-                ? "Indexer reachable"
-                : "Indexer unreachable"
-              : "Reading the indexer…"}
+                ? "Tari network is working"
+                : "Tari network is not answering right now"
+              : "Checking Tari network…"}
           </p>
-          <button type="button" aria-label="Refresh network activity" onClick={() => feedQ.refetch()} className="dl-press rounded-full border border-[var(--border)] px-3 py-1.5 text-xs font-bold">Refresh</button>
+          <button type="button" aria-label="Refresh what's happening on Tari" onClick={() => feedQ.refetch()} className="dl-press rounded-full border border-[var(--border)] px-3 py-1.5 text-xs font-bold">Refresh</button>
         </div>
         {feed && (
           <>
-            <div className="mt-3 grid grid-cols-2 gap-2">
-              <div className="rounded-2xl bg-[var(--surface-2)] p-3 text-center"><p className="text-[11px] font-bold tracking-wide text-[var(--dim)]">INDEXER VERSION</p><p className="mt-1 text-sm font-bold">{feed.version || "—"}</p></div>
-              <div className="rounded-2xl bg-[var(--surface-2)] p-3 text-center"><p className="text-[11px] font-bold tracking-wide text-[var(--dim)]">EPOCH</p><p className="mt-1 text-sm font-bold">{feed.epoch ?? "—"}</p></div>
-            </div>
-            <h4 className="mt-4 text-sm font-bold">Templates published on mainnet</h4>
-            <div className="mt-2 divide-y divide-[var(--border)]">
-              {feed.templates.slice(0, 3).map((t) => (
-                <div key={t.address} className="flex flex-col gap-0.5 py-2 min-[560px]:flex-row min-[560px]:items-baseline min-[560px]:justify-between min-[560px]:gap-3">
-                  <p className="min-w-0 truncate text-sm font-semibold">{t.name}</p>
-                  <p className="font-mono text-[11px] break-all text-[var(--dim)] min-[560px]:shrink-0 min-[560px]:text-xs min-[560px]:break-normal">template_{shortAddr(t.address)} · epoch {t.epoch}</p>
-                </div>
-              ))}
-              {feed.templates.length === 0 && <p className="py-2 text-sm text-[var(--dim)]">No templates returned right now.</p>}
-            </div>
-            <h4 className="mt-4 text-sm font-bold">Recent transactions</h4>
-            <div className="mt-2 space-y-1.5">
-              {feed.recent.slice(0, 3).map((tx) => (
-                <p key={tx.id} className="truncate rounded-xl bg-[var(--surface-2)] px-3 py-2 font-mono text-xs"><strong>{tx.outcome}</strong> · {shortAddr(tx.id)} · fee {tx.fees} µT</p>
-              ))}
-              {feed.recent.length === 0 && <p className="text-sm text-[var(--dim)]">No recent transactions returned right now.</p>}
-            </div>
             <p className="mt-3 text-xs text-[var(--dim)]">Checked {fmtTime(feed.checkedAt)} · {fmtDate(feed.checkedAt)}.</p>
+            <details className="mt-3 rounded-2xl bg-[var(--surface-2)] p-3">
+              <summary className="cursor-pointer text-sm font-bold">
+                Details
+              </summary>
+              <div className="mt-3 grid grid-cols-2 gap-2">
+                <div className="rounded-2xl bg-[var(--surface)] p-3 text-center"><p className="text-[11px] font-bold tracking-wide text-[var(--dim)]">TARI NETWORK VERSION</p><p className="mt-1 text-sm font-bold">{feed.version || "—"}</p></div>
+                <div className="rounded-2xl bg-[var(--surface)] p-3 text-center"><p className="text-[11px] font-bold tracking-wide text-[var(--dim)]">EPOCH</p><p className="mt-1 text-sm font-bold">{feed.epoch ?? "—"}</p></div>
+              </div>
+              <h4 className="mt-4 text-sm font-bold">Other apps on Tari</h4>
+              <div className="mt-2 divide-y divide-[var(--border)]">
+                {feed.templates.slice(0, 3).map((t) => (
+                  <div key={t.address} className="flex flex-col gap-0.5 py-2 min-[560px]:flex-row min-[560px]:items-baseline min-[560px]:justify-between min-[560px]:gap-3">
+                    <p className="min-w-0 truncate text-sm font-semibold">{t.name}</p>
+                    <p className="font-mono text-[11px] break-all text-[var(--dim)] min-[560px]:shrink-0 min-[560px]:text-xs min-[560px]:break-normal">template_{shortAddr(t.address)} · epoch {t.epoch}</p>
+                  </div>
+                ))}
+                {feed.templates.length === 0 && <p className="py-2 text-sm text-[var(--dim)]">No apps returned right now.</p>}
+              </div>
+              <h4 className="mt-4 text-sm font-bold">Recent payments on Tari</h4>
+              <div className="mt-2 space-y-1.5">
+                {feed.recent.slice(0, 3).map((tx) => (
+                  <p key={tx.id} className="truncate rounded-xl bg-[var(--surface)] px-3 py-2 font-mono text-xs"><strong>{tx.outcome}</strong> · {shortAddr(tx.id)} · fee {tx.fees} µT</p>
+                ))}
+                {feed.recent.length === 0 && <p className="text-sm text-[var(--dim)]">No recent payments returned right now.</p>}
+              </div>
+            </details>
           </>
         )}
-        {feedQ.isError && <p className="mt-3 text-sm font-medium text-[var(--accent)]">The indexer read failed. Tap Refresh to retry.</p>}
+        {feedQ.isError && <p className="mt-3 text-sm font-medium text-[var(--accent)]">Tari&apos;s record did not come back. Tap Refresh to try again.</p>}
       </div>
     </section>
   );
@@ -2740,17 +2783,15 @@ function TicketTypeCard({
           )}
           {onChainBuy && (
             <p className="text-xs text-[var(--dim)]">
-              Pays {fmtTari(chargePrice)} on chain through the Doorlist
-              event component on Esmeralda, with your 25% wallet discount
-              taken off. The transaction id Sapient returns is recorded
-              on your ticket.
+              Pays {fmtTari(chargePrice)} on Tari for this event, with
+              your 25% wallet discount taken off. The payment reference
+              Sapient gives you is saved on your ticket.
             </p>
           )}
           {!componentAddress && (
             <p className="text-xs text-[var(--dim)]">
-              This ticket is an app record, not an on-chain ticket. The
-              Doorlist template is published on Esmeralda, but no
-              on-chain event component exists yet.
+              This ticket is saved in Doorlist, not a real ticket on Tari
+              yet. The demo event has not been put on Tari yet.
             </p>
           )}
           {walletEligible && !paymentAddress && !componentAddress && (
@@ -2785,9 +2826,9 @@ function TicketTypeCard({
               {boughtSaved > 0 &&
                 ` Wallet discount applied: you saved ${fmtTari(boughtSaved)}.`}
               {boughtTx &&
-                ` Paid on chain: transaction ${boughtTx.slice(0, 16)}…`}
+                ` Paid on Tari: payment reference ${boughtTx.slice(0, 16)}…`}
               {!boughtTx &&
-                " This ticket is an app record, not an on-chain ticket."}
+                " This ticket is saved in Doorlist, not a real ticket on Tari yet."}
             </p>
           )}
 
@@ -5452,7 +5493,7 @@ function TariTab() {
       }
       if (saleStart === null) {
         setCreateMsg(
-          "The current Esmeralda epoch could not be read from the indexer, so the event was not created. Check the live status above and try again.",
+          "The current Esmeralda step could not be read from Tari, so the event was not created. Check the live status above and try again.",
         );
         return;
       }
@@ -5545,7 +5586,7 @@ function TariTab() {
         } catch (e) {
           if (classifyDryRunError(e) === "indexer-unreachable") {
             setCreateMsg(
-              "The wallet could not reach the Tari indexer, so the dry run could not check the transaction in advance. The server's own checks passed, and nothing has been sent. You can continue anyway — Sapient still asks you to approve the real transaction first, and the chain will reject it if it is invalid.",
+              "The wallet could not reach Tari's record, so the dry run could not check the transaction in advance. The server's own checks passed, and nothing has been sent. You can continue anyway — Sapient still asks you to approve the real transaction first, and the chain will reject it if it is invalid.",
             );
             setShowContinueWithoutDryRun(true);
             return;
@@ -5587,7 +5628,7 @@ function TariTab() {
       if (!found) {
         setCreatedTx(txId);
         setCreateMsg(
-          `The transaction was submitted (${txId}), but no new component address could be read from its result, so nothing was saved. Look the transaction up below to check it on the indexer.`,
+          `The payment was sent (${txId}), but no new address for the demo event could be read back from it, so nothing was saved. Look the payment up below to check it on Tari's record.`,
         );
         return;
       }
@@ -5606,7 +5647,7 @@ function TariTab() {
       setCreatedComponent(found);
       setCreatedTx(txId);
       setCreateMsg(
-        "The demo event is on chain on Esmeralda, and its component address is saved.",
+        "The demo event is on Tari now, and its address is saved.",
       );
       queryClient.invalidateQueries({ queryKey: ["tari-config"] });
     } catch (e) {
@@ -5619,89 +5660,127 @@ function TariTab() {
   return (
     <div>
       <h2 className="font-display mt-2 text-2xl font-bold">Live</h2>
-      <p className="text-sm text-[var(--dim)]">Live Tari network data, read from the indexer when you open this tab. Nothing here is cached or stored.</p>
+      <p className="text-sm text-[var(--dim)]">Live info from Tari. It updates by itself, nothing here is saved.</p>
+
+      <div className="mt-4 space-y-2 rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-4">
+        <p className="flex items-center gap-2 text-sm font-semibold">
+          <span aria-hidden="true" className="dl-live-dot inline-block h-2.5 w-2.5 rounded-full" style={{ background: templateAddress ? "var(--lime-bright)" : "var(--accent)" }} />
+          {templateAddress ? "Doorlist is live on Tari" : "Doorlist is not on Tari yet"}
+        </p>
+        <p className="flex items-center gap-2 text-sm font-semibold">
+          <span aria-hidden="true" className="dl-live-dot inline-block h-2.5 w-2.5 rounded-full" style={{ background: componentAddress ? "var(--lime-bright)" : "var(--accent)" }} />
+          {componentAddress ? "Demo event is on Tari" : "Demo event is not on Tari yet"}
+        </p>
+        <p className="flex items-center gap-2 text-sm font-semibold">
+          <span aria-hidden="true" className="dl-live-dot inline-block h-2.5 w-2.5 rounded-full" style={{ background: walletConnected ? "var(--lime-bright)" : "var(--accent)" }} />
+          {walletConnected ? "Your wallet is connected" : "Your wallet is not connected"}
+        </p>
+      </div>
 
       <LiveFeed />
 
-      <SectionTitle>Doorlist template on Esmeralda</SectionTitle>
+      <SectionTitle>Doorlist on Tari</SectionTitle>
       <div className="dl-zoom rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-4">
-        <div className="space-y-1.5 text-sm">
-          <p className="flex flex-wrap items-center gap-2">
-            <span>
-              Template:{" "}
-              <span className="font-mono font-semibold">{shortAddr(templateAddress)}</span>
-            </span>
+        <p className="text-sm font-semibold">
+          {componentAddress
+            ? "Demo event is on Tari."
+            : "Demo event is not on Tari yet."}
+        </p>
+        <p className="mt-1 text-sm leading-relaxed text-[var(--dim)]">
+          {componentAddress
+            ? "Paid tickets are real tickets on Tari."
+            : "Tickets are saved in Doorlist until the demo event is put on Tari. Then paid tickets are real tickets on Tari."}
+        </p>
+        <details className="mt-3 rounded-2xl bg-[var(--surface-2)] p-3">
+          <summary className="cursor-pointer text-sm font-bold">
+            Details
+          </summary>
+          <div className="mt-2 space-y-1.5 text-sm">
+            <p className="flex flex-wrap items-center gap-2">
+              <span>
+                Template:{" "}
+                <span className="font-mono font-semibold">{shortAddr(templateAddress)}</span>
+              </span>
+              <button
+                type="button"
+                aria-label="Copy template address"
+                onClick={() => void copyAddr(templateAddress)}
+                className="rounded-full border border-[var(--border)] px-2.5 py-1 text-xs font-bold"
+              >
+                {copiedAddr === templateAddress ? "Copied" : "Copy"}
+              </button>
+            </p>
+            <p>
+              Network: <span className="font-semibold">Esmeralda</span>
+            </p>
+            <p>
+              Demo event on Tari:{" "}
+              {componentAddress ? (
+                <span className="font-mono font-semibold">{shortAddr(componentAddress)}</span>
+              ) : (
+                <span className="font-semibold">Not on Tari yet</span>
+              )}
+            </p>
+            {createdTx && (
+              <p>
+                Demo event transaction:{" "}
+                <span className="font-mono font-semibold">{shortAddr(createdTx)}</span>
+              </p>
+            )}
+            {templateAddress === DOORLIST_TEMPLATE_ADDRESS && (
+              <p className="text-[var(--dim)]">
+                Published at epoch {DOORLIST_PUBLISH_EPOCH} · fee{" "}
+                {DOORLIST_PUBLISH_FEE}
+              </p>
+            )}
+            <p>
+              <a
+                href={DOORLIST_TEMPLATE_INDEXER_URL}
+                target="_blank"
+                rel="noreferrer"
+                className="font-bold underline"
+              >
+                View on indexer
+              </a>
+            </p>
+          </div>
+        </details>
+        {walletConnected && !componentAddress && (
+          <>
             <button
               type="button"
-              aria-label="Copy template address"
-              onClick={() => void copyAddr(templateAddress)}
-              className="rounded-full border border-[var(--border)] px-2.5 py-1 text-xs font-bold"
+              aria-label="Put the demo event on Tari"
+              disabled={createBusy}
+              onClick={() => void createDemoEvent()}
+              className="dl-press mt-3 rounded-full px-4 py-2 text-sm font-bold"
+              style={{ background: "var(--accent)", color: "#fff" }}
             >
-              {copiedAddr === templateAddress ? "Copied" : "Copy"}
+              {createBusy ? "Putting it on Tari…" : "Put the demo event on Tari"}
             </button>
-          </p>
-          <p>
-            Network: <span className="font-semibold">Esmeralda</span>
-          </p>
-          <p>
-            On-chain event:{" "}
-            {componentAddress ? (
-              <span className="font-mono font-semibold">{shortAddr(componentAddress)}</span>
-            ) : (
-              <span className="font-semibold">No on-chain event yet</span>
-            )}
-          </p>
-          {createdTx && (
-            <p>
-              Demo event transaction:{" "}
-              <span className="font-mono font-semibold">{shortAddr(createdTx)}</span>
+            <p className="mt-2 text-sm text-[var(--dim)]">
+              This puts the demo event on Tari. You approve it in your
+              wallet first, and your wallet shows the fee before you approve.
             </p>
-          )}
-          {templateAddress === DOORLIST_TEMPLATE_ADDRESS && (
-            <p className="text-[var(--dim)]">
-              Published at epoch {DOORLIST_PUBLISH_EPOCH} · fee{" "}
-              {DOORLIST_PUBLISH_FEE}
-            </p>
-          )}
-          <p>
-            <a
-              href={DOORLIST_TEMPLATE_INDEXER_URL}
-              target="_blank"
-              rel="noreferrer"
-              className="font-bold underline"
-            >
-              View on indexer
-            </a>
-          </p>
-        </div>
-        <p className="mt-3 text-sm leading-relaxed text-[var(--dim)]">
-          {componentAddress
-            ? "Tickets bought through it settle on chain."
-            : "Tickets settle on chain once an on-chain event exists. Until then, tickets are app records."}
-        </p>
-        {walletConnected && !componentAddress && (
-          <button
-            type="button"
-            aria-label="Create demo event on chain"
-            disabled={createBusy}
-            onClick={() => void createDemoEvent()}
-            className="dl-press mt-3 rounded-full px-4 py-2 text-sm font-bold"
-            style={{ background: "var(--accent)", color: "#fff" }}
-          >
-            {createBusy ? "Creating on chain…" : "Create demo event on chain"}
-          </button>
+          </>
         )}
         {showContinueWithoutDryRun && walletConnected && !componentAddress && (
-          <button
-            type="button"
-            aria-label="Continue without the dry run"
-            disabled={createBusy}
-            onClick={() => void createDemoEvent(true)}
-            className="dl-press mt-3 rounded-full px-4 py-2 text-sm font-bold"
-            style={{ background: "var(--accent)", color: "#fff" }}
-          >
-            Continue anyway — Sapient still asks me to approve
-          </button>
+          <>
+            <button
+              type="button"
+              aria-label="Continue without the dry run"
+              disabled={createBusy}
+              onClick={() => void createDemoEvent(true)}
+              className="dl-press mt-3 rounded-full px-4 py-2 text-sm font-bold"
+              style={{ background: "var(--accent)", color: "#fff" }}
+            >
+              Continue anyway — Sapient still asks me to approve
+            </button>
+            <p className="mt-2 text-sm text-[var(--dim)]">
+              Tari&apos;s record could not be reached just now, so this skips
+              that check. Your wallet still asks you to approve before
+              anything is sent.
+            </p>
+          </>
         )}
         {createMsg && (
           <p className="mt-3 rounded-2xl bg-[var(--surface-2)] px-3 py-2 text-sm leading-relaxed" role="status">
@@ -5710,25 +5789,37 @@ function TariTab() {
         )}
       </div>
 
-      <SectionTitle>Live indexers</SectionTitle>
+      <SectionTitle>Tari network</SectionTitle>
+      <p className="mb-3 text-sm text-[var(--dim)]">
+        This is Tari&apos;s live record. It updates by itself.
+      </p>
       <div className="dl-zoom rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-4">
         <div className="flex flex-wrap items-center gap-2">
-          <button type="button" aria-label="Refresh live indexer status" onClick={() => indexerQ.refetch()} className="rounded-full px-4 py-2 text-sm font-bold" style={{ background: "var(--accent)", color: "#fff" }}>Refresh live status</button>
-          <span className="text-xs text-[var(--dim)]">{indexerQ.data ? `Checked ${fmtTime(indexerQ.data.checkedAt)} on ${fmtDate(indexerQ.data.checkedAt)}` : indexerQ.isPending ? "Reading both indexers now" : "Not checked yet"}</span>
+          <button type="button" aria-label="Refresh live Tari network status" onClick={() => indexerQ.refetch()} className="rounded-full px-4 py-2 text-sm font-bold" style={{ background: "var(--accent)", color: "#fff" }}>Refresh live status</button>
+          <span className="text-xs text-[var(--dim)]">{indexerQ.data ? `Checked ${fmtTime(indexerQ.data.checkedAt)} on ${fmtDate(indexerQ.data.checkedAt)}` : indexerQ.isPending ? "Reading Tari network now" : "Not checked yet"}</span>
         </div>
         <div className="mt-3 grid gap-3 sm:grid-cols-2">
           {(indexerQ.data?.networks ?? []).map((n) => (
             <div key={n.network} className="rounded-2xl border border-[var(--border)] p-3">
-              <p className="font-display text-base font-bold">{n.network === "mainnet" ? "Mainnet" : "Esmeralda"}</p>
-              {n.ok ? (<p className="mt-2 text-sm">Live · <span className="whitespace-nowrap">epoch {n.currentEpoch ?? "unknown"}</span></p>) : (<p className="mt-2 text-sm" style={{ color: "var(--accent)" }}>Unreachable right now. {n.error}</p>)}
+              <p className="flex items-center gap-2 font-display text-base font-bold">
+                <span aria-hidden="true" className="dl-live-dot inline-block h-2.5 w-2.5 rounded-full" style={{ background: n.ok ? "var(--lime-bright)" : "var(--accent)" }} />
+                {n.network === "mainnet" ? "Mainnet" : "Esmeralda"}
+              </p>
+              {n.ok ? (<p className="mt-2 text-sm">Live</p>) : (<p className="mt-2 text-sm" style={{ color: "var(--accent)" }}>Not answering right now. {n.error}</p>)}
+              {n.ok && (
+                <details className="mt-2">
+                  <summary className="cursor-pointer text-sm font-bold">Details</summary>
+                  <p className="mt-1 text-sm text-[var(--dim)]">Epoch {n.currentEpoch ?? "unknown"}</p>
+                </details>
+              )}
             </div>
           ))}
         </div>
       </div>
 
-      <SectionTitle>Sapient wallet</SectionTitle>
+      <SectionTitle>Your Tari wallet</SectionTitle>
       <div className="dl-zoom rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-4">
-        <p className="text-sm leading-relaxed">Sapient is the free Tari wallet. Connect it here to pay with Tari, then link it in your profile for 25% off wallet paid tickets.</p>
+        <p className="text-sm leading-relaxed">Sapient is the free Tari wallet. Connect it here to pay with Tari, then link it in your profile for 25% off tickets you pay for with your wallet.</p>
         <div className="mt-3 flex flex-wrap gap-2">
           <button type="button" aria-label="Check Sapient wallet status" onClick={refreshWallet} className="rounded-full border border-[var(--border)] px-4 py-2 text-sm font-bold">Check wallet</button>
           <button type="button" aria-label="Connect wallet" onClick={connectWallet} className="rounded-full px-4 py-2 text-sm font-bold" style={{ background: "var(--plum)", color: "#f6f1e7" }}>Connect wallet</button>
