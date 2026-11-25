@@ -45,6 +45,13 @@ import {
   buildWithdrawInstruction,
 } from "./tari-instructions";
 import { classifyDryRunError, withTimeout } from "./dry-run";
+import {
+  BuyGuard,
+  buyAppTicket,
+  buyOnChainOrFail,
+  decideBuyPath,
+  onChainTicketPrice,
+} from "./buy-ticket";
 import type { PlaceRef } from "./components";
 
 type EventT = ApiResponse<typeof api, "listEvents">["events"][number];
@@ -2614,6 +2621,13 @@ function TicketTypeCard({
   const [payBusy, setPayBusy] = useState(false);
   const [boughtTx, setBoughtTx] = useState("");
   const [boughtSaved, setBoughtSaved] = useState(0);
+  // Stop-and-ask state: when the event is on Tari but no wallet is
+  // linked, a tap on Buy ticket opens a choice instead of silently
+  // issuing an app ticket. See ./buy-ticket.
+  const [buyChoice, setBuyChoice] = useState(false);
+  const [linkingWallet, setLinkingWallet] = useState(false);
+  const buyGuardRef = useRef(new BuyGuard());
+  const queryClient = useQueryClient();
   const left = type.quantity - type.sold;
 
   const configQ = useQuery({
@@ -2626,14 +2640,28 @@ function TicketTypeCard({
   // server at purchase. The wallet price is what a linked wallet pays.
   const walletEligible = !!profile?.walletConnected && type.priceTari > 0;
   const walletPrice = type.walletPriceTari;
-  const chargePrice = walletEligible ? walletPrice : type.priceTari;
-  // Once an on-chain event component exists, a wallet buy goes
-  // through the template's buy method on Esmeralda instead of a
-  // plain transfer to the payment address. With no component, a
-  // ticket is an app record, not an on-chain ticket, and the card
-  // says so.
-  const onChainBuy = walletEligible && !!componentAddress;
-  const walletPay = walletEligible && !!paymentAddress && !componentAddress;
+  // Where this buy goes (see ./buy-ticket). The card reads the LINKED
+  // wallet on the profile, not the live session on this page: a member
+  // who only connected on the Live tab still looks walletless here
+  // until the wallet is linked, and the Live tab now links it too.
+  const buyPath = decideBuyPath({
+    walletLinked: walletEligible,
+    componentAddress,
+    paymentAddress,
+    priceTari: type.priceTari,
+  });
+  const onChainBuy = buyPath === "on-chain";
+  const walletPay = buyPath === "wallet-transfer";
+  // On-chain tickets pay the template's full face price. The template
+  // takes the price fixed when the event was created and refuses
+  // anything under it, so the 25% wallet discount cannot apply to a
+  // ticket bought on Tari. Only wallet transfers and app tickets
+  // carry the discounted price.
+  const chargePrice = onChainBuy
+    ? onChainTicketPrice(type.priceTari)
+    : walletEligible
+      ? walletPrice
+      : type.priceTari;
 
   const buy = useMutation({
     mutationFn: async (pay: { txId: string; network: string }) =>
@@ -2662,35 +2690,102 @@ function TicketTypeCard({
       setBuyError("Add a holder name first.");
       return;
     }
+    // One buy at a time: a second fast tap is refused before anything
+    // starts, so a double tap can never issue two tickets.
+    if (!buyGuardRef.current.tryStart()) return;
     setBuyError("");
-    if (onChainBuy) {
+    try {
+      if (buyPath === "app-record-choice") {
+        // The event is on Tari but no wallet is linked. Never issue
+        // an app ticket silently here: stop and ask first.
+        setBuyChoice(true);
+        return;
+      }
+      if (onChainBuy) {
+        setPayBusy(true);
+        try {
+          // A failed on-chain payment issues nothing: buyOnChainOrFail
+          // only issues the ticket after the wallet returns a
+          // transaction id, so the member keeps the ticket unbought
+          // and can try again.
+          await buyOnChainOrFail({
+            amount: chargePrice,
+            componentAddress,
+            payOnChain: (amount) =>
+              payOnChainBuyTicket(amount, componentAddress),
+            issueTicket: (pay) => buy.mutate(pay),
+          });
+        } catch (e) {
+          setBuyError(walletErrorText(e, "pay"));
+        } finally {
+          setPayBusy(false);
+        }
+        return;
+      }
+      if (!walletPay) {
+        // No on-chain event exists, so an app ticket is the only kind
+        // there is, and the card already says so in plain words below.
+        buyAppTicket({
+          confirmed: true,
+          issueTicket: (pay) => buy.mutate(pay),
+        });
+        return;
+      }
       setPayBusy(true);
       try {
-        const txId = await payOnChainBuyTicket(chargePrice, componentAddress);
-        buy.mutate({ txId, network: "esmeralda" });
+        const txId = await payWithSapientWallet(chargePrice, paymentAddress);
+        buy.mutate({
+          txId,
+          network:
+            profile.walletNetwork || configQ.data?.config?.network || "",
+        });
       } catch (e) {
         setBuyError(walletErrorText(e, "pay"));
       } finally {
         setPayBusy(false);
       }
+    } finally {
+      buyGuardRef.current.finish();
+    }
+  };
+
+  // From the stop-and-ask choice: connect the wallet, link it to this
+  // account so the buy box sees it, then buy on Tari at the full face
+  // price. A failure here issues nothing and leaves the choice open.
+  const handleConnectAndBuyOnChain = async () => {
+    if (!profile?.accountId) {
+      needsProfile();
       return;
     }
-    if (!walletPay) {
-      buy.mutate({ txId: "", network: "" });
-      return;
-    }
-    setPayBusy(true);
+    if (!buyGuardRef.current.tryStart()) return;
+    setBuyError("");
+    setLinkingWallet(true);
     try {
-      const txId = await payWithSapientWallet(chargePrice, paymentAddress);
-      buy.mutate({
-        txId,
-        network:
-          profile.walletNetwork || configQ.data?.config?.network || "",
+      const w = await connectSapientWallet();
+      await api.connectWallet({
+        accountId: profile.accountId,
+        walletAddress: w.walletAddress,
+        network: w.network,
       });
+      queryClient.invalidateQueries({ queryKey: ["profile"] });
+      setBuyChoice(false);
+      setPayBusy(true);
+      try {
+        await buyOnChainOrFail({
+          amount: onChainTicketPrice(type.priceTari),
+          componentAddress,
+          payOnChain: (amount) =>
+            payOnChainBuyTicket(amount, componentAddress),
+          issueTicket: (pay) => buy.mutate(pay),
+        });
+      } finally {
+        setPayBusy(false);
+      }
     } catch (e) {
       setBuyError(walletErrorText(e, "pay"));
     } finally {
-      setPayBusy(false);
+      setLinkingWallet(false);
+      buyGuardRef.current.finish();
     }
   };
   const claim = useMutation({
@@ -2716,7 +2811,7 @@ function TicketTypeCard({
           </p>
         </div>
         <div className="text-right">
-          {walletEligible ? (
+          {walletEligible && !onChainBuy ? (
             <>
               <p className="font-display text-xl font-bold">
                 {fmtTari(walletPrice)}
@@ -2733,7 +2828,7 @@ function TicketTypeCard({
               <p className="font-display text-xl font-bold">
                 {type.priceTari === 0 ? "Free" : fmtTari(type.priceTari)}
               </p>
-              {type.priceTari > 0 && (
+              {type.priceTari > 0 && !onChainBuy && (
                 <p className="text-xs font-semibold" style={{ color: "var(--lime)" }}>
                   {fmtTari(walletPrice)} with a Tari wallet · 25% off
                 </p>
@@ -2760,20 +2855,62 @@ function TicketTypeCard({
             <button
               type="button"
               aria-label={`Buy a ${type.name} ticket`}
-              disabled={buy.isPending || payBusy}
+              disabled={buy.isPending || payBusy || linkingWallet || !!boughtCode}
               onClick={handleBuy}
               className="dl-press rounded-full px-4 py-2 text-sm font-bold"
               style={{ background: "var(--accent)", color: "#fff" }}
             >
-              {payBusy
-                ? "Waiting for wallet…"
-                : buy.isPending
-                  ? "Issuing…"
-                  : walletPay || onChainBuy
-                    ? "Pay with Tari wallet"
-                    : "Buy ticket"}
+              {boughtCode
+                ? "Ticket issued"
+                : payBusy
+                  ? "Waiting for wallet…"
+                  : buy.isPending
+                    ? "Issuing…"
+                    : walletPay || onChainBuy
+                      ? "Pay with Tari wallet"
+                      : "Buy ticket"}
             </button>
           </div>
+          {buyChoice && (
+            <div className="rounded-2xl bg-[var(--surface-2)] p-3">
+              <p className="text-sm font-semibold">
+                This event is on Tari. How do you want to buy?
+              </p>
+              <p className="mt-1 text-xs text-[var(--dim)]">
+                A real ticket on Tari needs your wallet connected, and it
+                costs the full {fmtTari(type.priceTari)} — the template
+                takes the full ticket price. An app ticket is saved in
+                Doorlist only and is not a real ticket on Tari.
+              </p>
+              <div className="mt-2 flex flex-col gap-2">
+                <button
+                  type="button"
+                  disabled={linkingWallet || payBusy || buy.isPending}
+                  onClick={() => void handleConnectAndBuyOnChain()}
+                  className="dl-press rounded-full px-4 py-2 text-sm font-bold"
+                  style={{ background: "var(--accent)", color: "#fff" }}
+                >
+                  {linkingWallet
+                    ? "Connecting wallet…"
+                    : "Connect wallet and buy on Tari"}
+                </button>
+                <button
+                  type="button"
+                  disabled={buy.isPending || payBusy}
+                  onClick={() => {
+                    setBuyChoice(false);
+                    buyAppTicket({
+                      confirmed: true,
+                      issueTicket: (pay) => buy.mutate(pay),
+                    });
+                  }}
+                  className="rounded-full border border-[var(--border)] px-4 py-2 text-sm font-bold"
+                >
+                  Buy an app ticket instead (not on Tari)
+                </button>
+              </div>
+            </div>
+          )}
           {walletPay && (
             <p className="text-xs text-[var(--dim)]">
               Pays {fmtTari(chargePrice)} from your linked Tari wallet to the
@@ -2783,9 +2920,18 @@ function TicketTypeCard({
           )}
           {onChainBuy && (
             <p className="text-xs text-[var(--dim)]">
-              Pays {fmtTari(chargePrice)} on Tari for this event, with
-              your 25% wallet discount taken off. The payment reference
-              Sapient gives you is saved on your ticket.
+              Pays {fmtTari(type.priceTari)} on Tari for this event.
+              The template takes the full ticket price, so the 25%
+              wallet discount does not apply to a ticket bought on
+              Tari. The payment reference Sapient gives you is saved
+              on your ticket.
+            </p>
+          )}
+          {buyPath === "app-record-choice" && !buyChoice && (
+            <p className="text-xs text-[var(--dim)]">
+              This event is on Tari. Connect your wallet to buy a real
+              ticket, or buy an app ticket instead — an app ticket is
+              saved in Doorlist only.
             </p>
           )}
           {!componentAddress && (
@@ -5447,6 +5593,26 @@ function TariTab() {
       setWalletAddress(w.walletAddress);
       setWalletNetwork(w.network);
       setWalletMsg("Connected through Sapient. Every payment still asks for your approval inside the wallet before anything is sent.");
+      // Link it to the account too. The ticket card reads the LINKED
+      // wallet on the profile, not this page's live session: a member
+      // who only connected here still looked walletless when buying,
+      // and the buy silently fell through to an app ticket. With no
+      // signed-in account there is nothing to link, and the live
+      // session above still stands on its own.
+      const pid = profileQ.data?.profile?.accountId;
+      if (pid) {
+        try {
+          await api.connectWallet({
+            accountId: pid,
+            walletAddress: w.walletAddress,
+            network: w.network,
+          });
+          queryClient.invalidateQueries({ queryKey: ["profile"] });
+          setWalletMsg("Connected through Sapient, and linked to your account, so wallet prices and tickets on Tari work. Every payment still asks for your approval inside the wallet before anything is sent.");
+        } catch {
+          // The live session stands; the link can be done in the profile.
+        }
+      }
     } catch (e) { setWalletMsg(walletErrorText(e, "connect")); }
   };
 

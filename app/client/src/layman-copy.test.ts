@@ -62,6 +62,20 @@ describe("layman wording on Discover and Live", () => {
     expect(src).not.toContain("Tickets bought through it settle on chain.");
   });
 
+  it("a buy with an on-chain event and no linked wallet stops and asks first", () => {
+    expect(src).toContain("Connect wallet and buy on Tari");
+    expect(src).toContain("Buy an app ticket instead (not on Tari)");
+    expect(src).toContain("This event is on Tari. How do you want to buy?");
+  });
+
+  it("on-chain tickets show the full price, not the wallet discount", () => {
+    // The sentence wraps across source lines, so assert on the
+    // fragment as it appears in the file.
+    expect(src).toContain(
+      "wallet discount does not apply to a ticket bought on",
+    );
+  });
+
   it("technical details live behind collapsed Details sections", () => {
     const detailsCount = (src.match(/<summary[^>]*>\s*Details\s*<\/summary>/g) ?? []).length;
     expect(detailsCount).toBeGreaterThanOrEqual(3);

@@ -1,3 +1,34 @@
+## On-chain buy fix 2026-11-25
+
+User: "start fixing to be number 1" — the gap was 0 real on-chain
+sales: 5 app-record tickets sold instead of on-chain tickets.
+Root cause, two parts. (1) The ticket card decided the buy path from
+profile.walletConnected (the wallet LINKED to the account), while the
+Live tab's Connect wallet only shared the wallet with the page and
+never linked it. A member with a live Sapient session still looked
+walletless to the buy box, and the buy silently fell through to an
+app record. The Live tab now links the wallet to the account too.
+(2) The buy box never asked: with an on-chain event in place and no
+linked wallet, it issued an app ticket with no choice at all. Now it
+stops and asks: "Connect wallet and buy on Tari" or "Buy an app
+ticket instead (not on Tari)".
+Found while fixing that: the template's buy asserts the payment is at
+least the event's full price, fixed at 10 TARI when the demo event
+was created. The 25% wallet discount (7.5 TARI) can never buy through
+the template — a 7.5 TARI payment is refused with "Insufficient
+payment". On-chain buys therefore pay the full 10 TARI face price,
+and the card says so in plain words; the server ledger records the
+full price for on-chain buys too. The discount still applies to
+wallet transfers and app tickets.
+Also fixed: a double tap could start two buys before the button
+disabled (BuyGuard, synchronous), and the Buy button stayed live
+after a ticket was issued — it now reads "Ticket issued" and stays
+disabled. A failed on-chain payment issues nothing and leaves the
+ticket unbought with the exact error shown. New client/src/buy-ticket.ts
+(decideBuyPath, BuyGuard, buyOnChainOrFail, buyAppTicket) with 12
+tests; 1 new server test pins full-price on-chain ledgering. Tests
+109/109 (94 + 15 new), typecheck clean, client + server builds clean.
+
 ## Discover and Live in plain words 2026-11-25
 
 User: "make it more easy to use, both live & discover. layman style".

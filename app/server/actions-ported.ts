@@ -1541,10 +1541,28 @@ export const actions = {
       if (!ev || ev.status !== "live") {
         throw new Error("This event is not on sale right now.");
       }
-      const priceCharged = walletDiscount
+      // Audit 2026-11-25 (on-chain buy fix): an on-chain purchase pays
+      // the template, and the template takes the full price fixed when
+      // the event was created — it refuses anything under it. So when
+      // the saved config has an on-chain event component and this buy
+      // carries a wallet payment reference, the ledger records the
+      // full face price with no discount. Recording 7.5 would say the
+      // member paid less than the template took.
+      const cfgRows = await db
+        .select()
+        .from(schema.tariConfig)
+        .where(eq(schema.tariConfig.id, 1));
+      const onChainEvent =
+        (cfgRows[0]?.componentAddress ?? "") !== "" && args.txId !== "";
+      let priceCharged = walletDiscount
         ? walletPriceOf(type.priceTari)
         : type.priceTari;
-      const discount = Math.round((type.priceTari - priceCharged) * 100) / 100;
+      let discount = Math.round((type.priceTari - priceCharged) * 100) / 100;
+      if (onChainEvent) {
+        priceCharged = type.priceTari;
+        discount = 0;
+        walletDiscount = false;
+      }
       const ticketCode = code("DL");
       // Audit 2026-11-25: the sold-out check and the insert used to be
       // two separate statements, so two simultaneous buys could both
@@ -1569,7 +1587,7 @@ export const actions = {
             source: "buy",
             priceLockedTari: priceCharged,
             discountTari: discount,
-            paidWithWallet: walletDiscount ? 1 : 0,
+            paidWithWallet: args.txId !== "" || walletDiscount ? 1 : 0,
             fiatLocked: type.fiatLabel,
             status: "valid",
             txId: args.txId,

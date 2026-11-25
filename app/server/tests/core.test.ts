@@ -790,4 +790,40 @@ describe("security audit 2026-11-25", () => {
     expect(mine.discountTari).toBe(2.5);
     expect(mine.walletDiscount).toBe(true);
   });
+
+  test("on-chain buys charge the full face price, never the wallet discount", async () => {
+    const db = await freshDb();
+    const { actions } = await import("../actions-ported");
+    const schema = await import("../schema");
+    const { eq } = await import("drizzle-orm");
+    const member = await signUpMember(db, "audit_onchain", "audit-onchain@example.com");
+    await db.update(schema.accounts).set({ walletAddress: "otl_test_wallet", walletConnected: 1, walletNetwork: "esmeralda" }).where(eq(schema.accounts.id, member.id));
+    const { ticketTypeId } = await seedEventWithType(db);
+    const ctx = ctxFor(member.sessionToken);
+    // No on-chain event yet: the wallet discount applies (7.5).
+    const offChain = await actions.buyTicket.handler(db, { ticketTypeId, holderName: "Audit Chain", buyerAccountId: member.id, txId: "", network: "" }, ctx);
+    expect(offChain.priceChargedTari).toBe(7.5);
+    expect(offChain.walletDiscount).toBe(true);
+    // Now the event is on Tari and the buy carries a wallet payment
+    // reference: the template took the full 10, so the ledger must
+    // record 10 with no discount — recording 7.5 would say the member
+    // paid less than the template took.
+    await db.insert(schema.tariConfig).values({
+      id: 1,
+      network: "esmeralda",
+      templateAddress: "template_" + "f".repeat(64),
+      componentAddress: "component_" + "a".repeat(64),
+      tariPaymentAddress: "",
+      codeUrl: "",
+      appUrl: "",
+      description: "",
+      announcementUrl: "",
+      announcementPlatform: "none",
+      licence: "MIT",
+    });
+    const onChain = await actions.buyTicket.handler(db, { ticketTypeId, holderName: "Audit Chain", buyerAccountId: member.id, txId: "tx_onchain_1", network: "esmeralda" }, ctx);
+    expect(onChain.priceChargedTari).toBe(10);
+    expect(onChain.discountTari).toBe(0);
+    expect(onChain.walletDiscount).toBe(false);
+  });
 });
