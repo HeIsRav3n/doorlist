@@ -46,13 +46,45 @@ export type ActionClient<A> = {
   [K in keyof A]: ClientFn<A[K]>;
 };
 
+const SESSION_KEY = "doorlist.sessionToken";
+
+// Audit 2026-11-25: the session token is the device's credential for
+// signed-in actions. It lives only in this browser's localStorage and
+// is sent as a body field (never a cookie, so there is no CSRF vector
+// from cookie auth). Only its hash is stored server-side.
+export function getSessionToken(): string | null {
+  try {
+    return localStorage.getItem(SESSION_KEY);
+  } catch {
+    return null;
+  }
+}
+export function setSessionToken(token: string): void {
+  try {
+    localStorage.setItem(SESSION_KEY, token);
+  } catch {
+    // Private browsing can refuse storage; the app still works
+    // signed-out and asks to sign in again.
+  }
+}
+export function clearSessionToken(): void {
+  try {
+    localStorage.removeItem(SESSION_KEY);
+  } catch {
+    // Nothing to clear.
+  }
+}
+
 async function callAction(action: string, args: unknown): Promise<unknown> {
   let res: Response;
   try {
+    const sessionToken = getSessionToken();
+    const body: Record<string, unknown> = { action, args: args ?? {} };
+    if (sessionToken) body.sessionToken = sessionToken;
     res = await fetch("/api/actions", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action, args: args ?? {} }),
+      body: JSON.stringify(body),
     });
   } catch (err) {
     // A failed fetch (offline, server down) is retryable; mark it so the

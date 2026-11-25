@@ -51,11 +51,22 @@ const MIME: Record<string, string> = {
   ".map": "application/json; charset=utf-8",
 };
 
+// Audit 2026-11-25: baseline security headers on every response.
+// No Content-Security-Policy: the Tari connector and Fontshare load
+// from external origins, and a wrong CSP would break wallet connect.
+const SECURITY_HEADERS: Record<string, string> = {
+  "X-Content-Type-Options": "nosniff",
+  "X-Frame-Options": "SAMEORIGIN",
+  "Referrer-Policy": "strict-origin-when-cross-origin",
+  "Permissions-Policy": "camera=(self), microphone=(), geolocation=(self)",
+};
+
 function sendJson(res: ServerResponse, status: number, payload: unknown) {
   const body = JSON.stringify(payload);
   res.writeHead(status, {
     "Content-Type": "application/json",
     "Content-Length": Buffer.byteLength(body),
+    ...SECURITY_HEADERS,
   });
   res.end(body);
 }
@@ -81,6 +92,7 @@ function serveFile(res: ServerResponse, file: string) {
       ext === ".html"
         ? "no-cache"
         : "public, max-age=31536000, immutable",
+    ...SECURITY_HEADERS,
   });
   createReadStream(file).pipe(res);
 }

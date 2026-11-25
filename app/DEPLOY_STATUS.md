@@ -1,5 +1,26 @@
 # Doorlist on Vercel — build status (2026-11-24)
 
+## Security audit 2026-11-25 (internal audit, NOT third-party)
+
+Full report: `SECURITY_AUDIT.md`. Fixed 2 Critical + 4 High + 2 Medium
+findings: session tokens now gate all 19 signed-in actions (previously
+anyone on the internet could call any action as the last signed-in member),
+scrypt PIN hashing with 15-min lockout after 5 wrong PINs (was unsalted
+SHA-256, unlimited guesses), ticket codes no longer listed to everyone
+(`tickets.buyer_account_id`, migration 0015), wallet discount only for the
+session holder of that account, email codes rate-limited (3/hour, 60s gap),
+buy/claim/check-in races made atomic, security headers on Render + Netlify.
+Deps: zod 4.4.3 → 4.6.7 (GHSA-mrhx-c7xc-m3w5), nodemailer 7.0.12 → 10.6.1.
+Tests 52/52 (43 + 9 new audit tests), typecheck clean, build clean, live
+smoke test of the Render bundle (anonymous calls refused, headers present).
+Deploy note: Render build runs `npm run migrate`, which applies 0015 to
+Turso. Existing live users are signed out once after deploy (no token hash
+on their profile) and sign in again; legacy PIN hashes upgrade to scrypt
+on that sign-in. The Muse artifact copy still has the old auth model —
+separate builder pass needed if the same fixes are wanted there. Residual
+risks (PIN lightweight by design, one concurrent session, no admin role,
+in-memory rate limits, no CSP/WAF/monitoring) are listed in the report.
+
 ## Render free — entry point added (2026-11-25 ~04:40 CST)
 
 Netlify is out of credits (300/300, reset Dec 24, 2026 — after the Dec 1

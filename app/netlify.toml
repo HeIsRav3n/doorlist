@@ -43,3 +43,14 @@
   from = "/*"
   to = "/index.html"
   status = 200
+
+# Audit 2026-11-25: baseline security headers on every response.
+# No Content-Security-Policy: the Tari connector and Fontshare load
+# from external origins, and a wrong CSP would break wallet connect.
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Content-Type-Options = "nosniff"
+    X-Frame-Options = "SAMEORIGIN"
+    Referrer-Policy = "strict-origin-when-cross-origin"
+    Permissions-Policy = "camera=(self), microphone=(), geolocation=(self)"

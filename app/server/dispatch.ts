@@ -12,6 +12,7 @@
 // exactly one place and the two hosts cannot drift apart.
 import {
   actions,
+  hashSessionToken,
   type ActionRegistry,
 } from "./actions-ported";
 import { getDb } from "./db";
@@ -41,10 +42,18 @@ export async function dispatchAction(body: unknown): Promise<DispatchResult> {
         parsed.error.issues.map((i) => i.message).join("; "),
       );
     }
+    // Session token rides alongside args, never inside them: zod strips
+    // unknown keys, so the token must be read from the body before the
+    // input schema runs. Only its hash ever reaches a handler.
+    const rawToken = (body as { sessionToken?: unknown })?.sessionToken;
     const ctx: ActionContext = {
       blobs: createBlobs(),
       invalidateQueries: () => {},
       viewer: null,
+      sessionTokenHash:
+        typeof rawToken === "string" && rawToken.length > 0
+          ? hashSessionToken(rawToken)
+          : null,
     };
     const data = await entry.handler(getDb(), parsed.data, ctx);
     if (entry.response) {

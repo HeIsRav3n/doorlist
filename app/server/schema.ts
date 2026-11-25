@@ -44,6 +44,10 @@ export const profiles = sqliteTable("profiles", {
     .default("none"),
   showOnMap: integer("show_on_map").notNull().default(0),
   showInChat: integer("show_in_chat").notNull().default(1),
+  // SHA-256 of the random session token issued at sign in / sign up.
+  // The token itself is never stored. Null means no device is signed
+  // in on this profile row. See SECURITY_AUDIT.md.
+  sessionTokenHash: text("session_token_hash"),
   updatedAt: ts("updated_at"),
 });
 
@@ -122,6 +126,10 @@ export const tickets = sqliteTable("tickets", {
   txId: text("tx_id").notNull().default(""),
   network: text("network").notNull().default(""),
   resalePrice: real("resale_price"),
+  // Member account that bought this ticket, when the buy happened while
+  // signed in. Null for guest buys and claim mints. Used so
+  // listMyTickets returns only the caller's own tickets.
+  buyerAccountId: integer("buyer_account_id"),
   createdAt: ts("created_at"),
   checkedInAt: integer("checked_in_at", { mode: "timestamp_ms" }),
 });

@@ -5,6 +5,7 @@
 // hashes or users. Every row comes from a UI action.
 
 import { z } from "zod";
+import { createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { and, asc, desc, eq } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import * as schema from "./schema";
@@ -444,6 +445,166 @@ export async function hashSignInPin(handle: string, pin: string): Promise<string
   return Array.from(new Uint8Array(digest))
     .map((b) => b.toString(16).padStart(2, "0"))
     .join("");
+}
+
+// --- Security audit 2026-11-25: salted slow PIN hashes -----------------
+// The legacy hash above is a single fast unsalted SHA-256 of
+// `pin:handle:pin`. A 4 digit PIN has 10,000 possible values, so if the
+// accounts table ever leaked, every PIN could be brute forced in
+// milliseconds. New PINs are stored as scrypt with a random per-account
+// salt: `scrypt$<salt hex>$<key hex>`. verifySignInPin accepts the legacy
+// format too and reports needsUpgrade, so the next successful sign in
+// re-hashes the PIN to scrypt without locking anyone out.
+const SCRYPT_PARAMS = { N: 16384, r: 8, p: 1, keyLen: 64 } as const;
+
+export function hashSignInPinV2(handle: string, pin: string): string {
+  const salt = randomBytes(16);
+  const key = scryptSync(
+    `pin:${handle}:${pin}`,
+    salt,
+    SCRYPT_PARAMS.keyLen,
+    { N: SCRYPT_PARAMS.N, r: SCRYPT_PARAMS.r, p: SCRYPT_PARAMS.p },
+  );
+  return `scrypt$${salt.toString("hex")}$${key.toString("hex")}`;
+}
+
+export async function verifySignInPin(
+  handle: string,
+  pin: string,
+  stored: string,
+): Promise<{ ok: boolean; needsUpgrade: boolean }> {
+  if (stored.startsWith("scrypt$")) {
+    const parts = stored.split("$");
+    const salt = Buffer.from(parts[1] ?? "", "hex");
+    const expected = Buffer.from(parts[2] ?? "", "hex");
+    if (salt.length !== 16 || expected.length !== SCRYPT_PARAMS.keyLen) {
+      return { ok: false, needsUpgrade: false };
+    }
+    const key = scryptSync(`pin:${handle}:${pin}`, salt, SCRYPT_PARAMS.keyLen, {
+      N: SCRYPT_PARAMS.N,
+      r: SCRYPT_PARAMS.r,
+      p: SCRYPT_PARAMS.p,
+    });
+    return { ok: timingSafeEqual(key, expected), needsUpgrade: false };
+  }
+  // Legacy unsalted SHA-256. A correct PIN still verifies, but the
+  // caller must re-hash it to scrypt right away (needsUpgrade).
+  const ok = await verifyLegacySignInPin(handle, pin, stored);
+  return { ok, needsUpgrade: ok };
+}
+
+// Legacy PIN check, kept for the one migration step above: returns true
+// only when the stored value is the old unsalted SHA-256 of
+// `pin:handle:pin`. New code must use verifySignInPin + hashSignInPinV2.
+export async function verifyLegacySignInPin(
+  handle: string,
+  pin: string,
+  stored: string,
+): Promise<boolean> {
+  if (stored.startsWith("scrypt$")) return false;
+  const expected = Buffer.from(stored, "hex");
+  if (expected.length !== 32) return false;
+  const actual = await hashSignInPin(handle, pin);
+  const actualBuf = Buffer.from(actual, "hex");
+  return timingSafeEqual(actualBuf, expected);
+}
+
+// --- Security audit 2026-11-25: per-device session tokens -------------
+// The profiles table holds ONE row (id 1) shared by the whole shared
+// database, so it cannot tell who is calling: before this audit every
+// action that read that row acted as whoever signed in last, and anyone
+// on the internet could call deleteAccount with no credential at all.
+// Sign in / sign up now issue a random 32 byte token; only its SHA-256
+// is stored on the profile row. The client keeps the token in its own
+// localStorage and sends it with every call; dispatch puts its hash on
+// ctx.sessionTokenHash. Actions that act as the signed in member must
+// go through requireSessionProfile, which refuses when the token does
+// not match. A second device signing in replaces the stored hash, so
+// the first device is signed out rather than silently sharing the
+// account. This is one concurrent session by design; a per-account
+// sessions table is the follow-up if multi-device sign in is wanted.
+export function issueSessionToken(): string {
+  return randomBytes(32).toString("hex");
+}
+
+export function hashSessionToken(token: string): string {
+  return createHash("sha256").update(token, "utf8").digest("hex");
+}
+
+function sessionHashesMatch(stored: string | null, presented: string | null): boolean {
+  if (!stored || !presented) return false;
+  const a = Buffer.from(stored, "hex");
+  const b = Buffer.from(presented, "hex");
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
+
+// Returns the shared profile row only when the caller presents the
+// session token issued to it. Throws otherwise, so unauthenticated
+// callers can never act as the signed in member.
+export async function requireSessionProfile(db: Db, ctx: ActionContext) {
+  const row = await getProfileRow(db);
+  if (!row || !sessionHashesMatch(row.sessionTokenHash ?? null, ctx.sessionTokenHash ?? null)) {
+    throw new Error("You are not signed in on this device. Sign in again.");
+  }
+  return row;
+}
+
+// --- Security audit 2026-11-25: brute-force rate limits ---------------
+// In-memory, per process. On Render (one long-running process) this is
+// exact; on serverless it is per instance, so it slows an attacker
+// rather than stopping one outright. Both limits are deliberately
+// small because the secrets they guard are short: a 4 digit PIN has
+// 10,000 values and an email code has 1,000,000.
+const signInFailures = new Map<string, { count: number; lockedUntilMs: number }>();
+const SIGN_IN_MAX_FAILURES = 5;
+const SIGN_IN_LOCK_MS = 15 * 60 * 1000;
+
+export function checkSignInRateLimit(handle: string): void {
+  const entry = signInFailures.get(handle);
+  if (entry && entry.lockedUntilMs > Date.now()) {
+    throw new Error("Too many wrong PINs for that tag. Wait 15 minutes and try again.");
+  }
+}
+
+export function recordSignInFailure(handle: string): void {
+  const entry = signInFailures.get(handle) ?? { count: 0, lockedUntilMs: 0 };
+  entry.count += 1;
+  if (entry.count >= SIGN_IN_MAX_FAILURES) {
+    entry.lockedUntilMs = Date.now() + SIGN_IN_LOCK_MS;
+    entry.count = 0;
+  }
+  signInFailures.set(handle, entry);
+}
+
+export function recordSignInSuccess(handle: string): void {
+  signInFailures.delete(handle);
+}
+
+const emailCodeRequests = new Map<string, number[]>();
+const EMAIL_CODE_MAX_PER_HOUR = 3;
+const EMAIL_CODE_MIN_GAP_MS = 60 * 1000;
+
+export function checkEmailCodeRateLimit(email: string): void {
+  const now = Date.now();
+  const stamps = (emailCodeRequests.get(email) ?? []).filter(
+    (t) => now - t < 60 * 60 * 1000,
+  );
+  if (stamps.length >= EMAIL_CODE_MAX_PER_HOUR) {
+    throw new Error("Too many codes sent to that email. Try again in an hour.");
+  }
+  if (stamps.length > 0) {
+    const last = stamps[stamps.length - 1];
+    if (last !== undefined && now - last < EMAIL_CODE_MIN_GAP_MS) {
+      throw new Error("A code was just sent to that email. Wait a minute before asking again.");
+    }
+  }
+}
+
+export function recordEmailCodeRequest(email: string): void {
+  const stamps = emailCodeRequests.get(email) ?? [];
+  stamps.push(Date.now());
+  emailCodeRequests.set(email, stamps);
 }
 
 // Gaming layer: XP, streaks and quests are worked out only from real
@@ -932,14 +1093,51 @@ const REFERENCE_EVENTS: Array<{
   },
 ];
 
+// Writes the shared profile row for an account and issues a fresh
+// session token for this device. Returns the plain token: the client
+// stores it and sends it with every call; only its SHA-256 is kept
+// in the database, so a database leak does not hand out sessions.
+async function issueProfileSession(
+  db: Db,
+  values: {
+    accountId: number;
+    displayName: string;
+    handle: string;
+    avatarStyle: "upload" | "m-classic" | "m-waves" | "m-cap" | "m-locs" | "f-bob" | "f-curls" | "f-ponytail" | "f-braids";
+    avatarGender: "male" | "female";
+    avatarHue: number;
+    avatarImageKey: string;
+  },
+): Promise<string> {
+  const token = issueSessionToken();
+  const row = {
+    ...values,
+    frame: "none" as const,
+    showOnMap: 0,
+    showInChat: 1,
+    sessionTokenHash: hashSessionToken(token),
+    updatedAt: new Date(),
+  };
+  const prof = await getProfileRow(db);
+  if (prof) await db.update(schema.profiles).set(row).where(eq(schema.profiles.id, 1));
+  else await db.insert(schema.profiles).values({ id: 1, ...row });
+  return token;
+}
+
 export const actions = {
   getProfile: {
     description: "Returns the user's Doorlist profile and avatar settings.",
     input: z.object({}),
     response: z.object({ profile: profileShape.nullable() }),
     async handler(db, _args, ctx): Promise<{ profile: z.infer<typeof profileShape> | null }> {
+      // Audit 2026-11-25: the profile row is shared, so it is only
+      // returned to the device holding the session token issued at
+      // sign in. Without it the caller is signed out, not the last
+      // member who signed in on this database.
       const row = await getProfileRow(db);
-      if (!row) return { profile: null };
+      if (!row || !sessionHashesMatch(row.sessionTokenHash ?? null, ctx.sessionTokenHash ?? null)) {
+        return { profile: null };
+      }
       let walletAddress = "";
       let walletConnected = false;
       let walletNetwork = "";
@@ -996,7 +1194,7 @@ export const actions = {
     }),
     response: z.object({ ok: z.literal(true) }),
     async handler(db, args, ctx): Promise<{ ok: true }> {
-      const existing = await getProfileRow(db);
+      const existing = await requireSessionProfile(db, ctx);
       let avatarImageKey = existing?.avatarImageKey ?? "";
       if (args.avatarStyle === "upload" && args.avatarImageDataBase64) {
         avatarImageKey = await storeAvatarImage(
@@ -1077,7 +1275,7 @@ export const actions = {
   },
 
   createEvent: {
-    description: "Creates an event with ticket types, venue, split and refund settings.",
+    description: "Creates an event with ticket types, venue, split and refund settings. Only a signed in member can create events.", 
     input: z.object({
       title: z.string().trim().min(1).max(80),
       description: z.string().trim().max(500),
@@ -1120,6 +1318,7 @@ export const actions = {
     }),
     response: z.object({ id: z.number() }),
     async handler(db, args, ctx) {
+      await requireSessionProfile(db, ctx); // Audit 2026-11-25: signed in members only.
       const startsAt = new Date(args.startsAt);
       if (Number.isNaN(startsAt.getTime())) {
         throw new Error("That event date does not look right. Pick a date and time.");
@@ -1174,6 +1373,7 @@ export const actions = {
     }),
     response: z.object({ ok: z.literal(true) }),
     async handler(db, args, ctx): Promise<{ ok: true }> {
+      await requireSessionProfile(db, ctx); // Audit 2026-11-25: signed in members only.
       await db
         .update(schema.events)
         .set({ status: args.status })
@@ -1199,6 +1399,7 @@ export const actions = {
     }),
     response: z.object({ ok: z.literal(true) }),
     async handler(db, args, ctx): Promise<{ ok: true }> {
+      await requireSessionProfile(db, ctx); // Audit 2026-11-25: signed in members only.
       const evs = await db
         .select()
         .from(schema.events)
@@ -1252,6 +1453,25 @@ export const actions = {
       walletDiscount: z.boolean(),
     }),
     async handler(db, args, ctx) {
+      // Audit 2026-11-25: the 25% wallet discount used to be granted to
+      // anyone who passed any account id in buyerAccountId. Now the
+      // discount only applies when the caller presents the session
+      // token of that same account. Guest buys (buyerAccountId null)
+      // stay possible, at full price.
+      let walletDiscount = false;
+      let buyerAccountId: number | null = null;
+      if (args.buyerAccountId !== null) {
+        const profile = await requireSessionProfile(db, ctx);
+        if (profile.accountId !== args.buyerAccountId) {
+          throw new Error("That wallet discount belongs to another member. Sign in as that member first.");
+        }
+        const accs = await db
+          .select()
+          .from(schema.accounts)
+          .where(eq(schema.accounts.id, args.buyerAccountId));
+        walletDiscount = accs[0]?.walletConnected === 1;
+        buyerAccountId = args.buyerAccountId;
+      }
       const types = await db
         .select()
         .from(schema.ticketTypes)
@@ -1266,45 +1486,44 @@ export const actions = {
       if (!ev || ev.status !== "live") {
         throw new Error("This event is not on sale right now.");
       }
-      const sold = await db
-        .select()
-        .from(schema.tickets)
-        .where(eq(schema.tickets.ticketTypeId, type.id));
-      const activeCount = sold.filter((t) => t.status !== "refunded").length;
-      if (activeCount >= type.quantity) {
-        throw new Error("That ticket type is sold out.");
-      }
-      let walletDiscount = false;
-      if (args.buyerAccountId !== null) {
-        const accs = await db
-          .select()
-          .from(schema.accounts)
-          .where(eq(schema.accounts.id, args.buyerAccountId));
-        walletDiscount = accs[0]?.walletConnected === 1;
-      }
       const priceCharged = walletDiscount
         ? walletPriceOf(type.priceTari)
         : type.priceTari;
       const discount = Math.round((type.priceTari - priceCharged) * 100) / 100;
       const ticketCode = code("DL");
-      const inserted = await db
-        .insert(schema.tickets)
-        .values({
-          eventId: ev.id,
-          ticketTypeId: type.id,
-          code: ticketCode,
-          holderName: args.holderName,
-          source: "buy",
-          priceLockedTari: priceCharged,
-          discountTari: discount,
-          paidWithWallet: walletDiscount ? 1 : 0,
-          fiatLocked: type.fiatLabel,
-          status: "valid",
-          txId: args.txId,
-          network: args.network,
-        })
-        .returning({ id: schema.tickets.id });
-      const row = inserted[0];
+      // Audit 2026-11-25: the sold-out check and the insert used to be
+      // two separate statements, so two simultaneous buys could both
+      // pass the check and oversell a type. They now run in one
+      // transaction, so the count is re-read inside it.
+      const row = await db.transaction(async (tx) => {
+        const sold = await tx
+          .select()
+          .from(schema.tickets)
+          .where(eq(schema.tickets.ticketTypeId, type.id));
+        const activeCount = sold.filter((t) => t.status !== "refunded").length;
+        if (activeCount >= type.quantity) {
+          throw new Error("That ticket type is sold out.");
+        }
+        const inserted = await tx
+          .insert(schema.tickets)
+          .values({
+            eventId: ev.id,
+            ticketTypeId: type.id,
+            code: ticketCode,
+            holderName: args.holderName,
+            source: "buy",
+            priceLockedTari: priceCharged,
+            discountTari: discount,
+            paidWithWallet: walletDiscount ? 1 : 0,
+            fiatLocked: type.fiatLabel,
+            status: "valid",
+            txId: args.txId,
+            network: args.network,
+            buyerAccountId,
+          })
+          .returning({ id: schema.tickets.id });
+        return inserted[0] ?? null;
+      });
       if (!row) throw new Error("Could not issue the ticket.");
       ctx.invalidateQueries();
       return {
@@ -1370,25 +1589,36 @@ export const actions = {
       const type = types[0];
       if (!type) throw new Error("That ticket type no longer exists.");
       const ticketCode = code("DL");
-      const inserted = await db
-        .insert(schema.tickets)
-        .values({
-          eventId: link.eventId,
-          ticketTypeId: type.id,
-          code: ticketCode,
-          holderName: args.holderName,
-          source: "claim",
-          priceLockedTari: type.priceTari,
-          fiatLocked: type.fiatLabel,
-          status: "valid",
-        })
-        .returning({ id: schema.tickets.id });
-      const row = inserted[0];
+      // Audit 2026-11-25: claim the link first, conditional on it
+      // still being unused, and mint the ticket in the same
+      // transaction. Two simultaneous claims can no longer both mint.
+      const row = await db.transaction(async (tx) => {
+        const claimed = await tx
+          .update(schema.claimLinks)
+          .set({ used: 1, usedBy: args.holderName })
+          .where(
+            and(eq(schema.claimLinks.id, link.id), eq(schema.claimLinks.used, 0)),
+          )
+          .returning({ id: schema.claimLinks.id });
+        if (claimed.length === 0) {
+          throw new Error("That claim link has already been used. Each link mints one ticket.");
+        }
+        const inserted = await tx
+          .insert(schema.tickets)
+          .values({
+            eventId: link.eventId,
+            ticketTypeId: type.id,
+            code: ticketCode,
+            holderName: args.holderName,
+            source: "claim",
+            priceLockedTari: type.priceTari,
+            fiatLocked: type.fiatLabel,
+            status: "valid",
+          })
+          .returning({ id: schema.tickets.id });
+        return inserted[0] ?? null;
+      });
       if (!row) throw new Error("Could not mint the claimed ticket.");
-      await db
-        .update(schema.claimLinks)
-        .set({ used: 1, usedBy: args.holderName })
-        .where(eq(schema.claimLinks.id, link.id));
       ctx.invalidateQueries();
       return { id: row.id, code: ticketCode };
     },
@@ -1408,7 +1638,8 @@ export const actions = {
         }),
       ),
     }),
-    async handler(db, args, _ctx) {
+    async handler(db, args, ctx) {
+      await requireSessionProfile(db, ctx); // Audit 2026-11-25: signed in members only.
       const rows = await db
         .select()
         .from(schema.claimLinks)
@@ -1453,10 +1684,15 @@ export const actions = {
         }),
       ),
     }),
-    async handler(db, _args, _ctx) {
+    async handler(db, _args, ctx) {
+      const profile = await requireSessionProfile(db, ctx);
+      if (profile.accountId === null) {
+        throw new Error("Join first, then your tickets show here.");
+      }
       const rows = await db
         .select()
         .from(schema.tickets)
+        .where(eq(schema.tickets.buyerAccountId, profile.accountId))
         .orderBy(desc(schema.tickets.id));
       const cols = await db.select().from(schema.collectibles);
       const out = [];
@@ -1501,12 +1737,16 @@ export const actions = {
     input: z.object({ ticketId: z.number().int().positive() }),
     response: z.object({ ok: z.literal(true) }),
     async handler(db, args, ctx): Promise<{ ok: true }> {
+      const profile = await requireSessionProfile(db, ctx); // Audit 2026-11-25: signed in members only.
       const rows = await db
         .select()
         .from(schema.tickets)
         .where(eq(schema.tickets.id, args.ticketId));
       const t = rows[0];
       if (!t) throw new Error("Ticket not found.");
+      if (t.buyerAccountId !== null && t.buyerAccountId !== profile.accountId) {
+        throw new Error("That ticket belongs to another member.");
+      }
       if (t.status !== "valid") throw new Error("Only a valid, unused ticket can be refunded.");
       const evs = await db
         .select()
@@ -1540,12 +1780,16 @@ export const actions = {
     }),
     response: z.object({ ok: z.literal(true), code: z.string() }),
     async handler(db, args, ctx): Promise<{ ok: true; code: string }> {
+      const profile = await requireSessionProfile(db, ctx); // Audit 2026-11-25: signed in members only.
       const rows = await db
         .select()
         .from(schema.tickets)
         .where(eq(schema.tickets.id, args.ticketId));
       const t = rows[0];
       if (!t) throw new Error("Ticket not found.");
+      if (t.buyerAccountId !== null && t.buyerAccountId !== profile.accountId) {
+        throw new Error("That ticket belongs to another member.");
+      }
       if (t.status !== "valid") throw new Error("Only a valid ticket can be resold.");
       if (args.priceTari > t.priceLockedTari) {
         throw new Error(
@@ -1575,6 +1819,7 @@ export const actions = {
     }),
     response: z.object({ ok: z.literal(true), id: z.number() }),
     async handler(db, args, ctx): Promise<{ ok: true; id: number }> {
+      await requireSessionProfile(db, ctx); // Audit 2026-11-25: signed in members only.
       const rows = await db
         .select()
         .from(schema.tickets)
@@ -1693,6 +1938,7 @@ export const actions = {
     }),
     response: z.object({ ok: z.literal(true), code: z.string() }),
     async handler(db, args, ctx): Promise<{ ok: true; code: string }> {
+      await requireSessionProfile(db, ctx); // Audit 2026-11-25: signed in members only.
       const rows = await db
         .select()
         .from(schema.resaleListings)
@@ -1747,6 +1993,7 @@ export const actions = {
     input: z.object({ listingId: z.number().int().positive() }),
     response: z.object({ ok: z.literal(true) }),
     async handler(db, args, ctx): Promise<{ ok: true }> {
+      await requireSessionProfile(db, ctx); // Audit 2026-11-25: signed in members only.
       const rows = await db
         .select()
         .from(schema.resaleListings)
@@ -1782,6 +2029,7 @@ export const actions = {
       holderName: string;
       collectibleMinted: boolean;
     }> {
+      await requireSessionProfile(db, ctx); // Audit 2026-11-25: signed in members only.
       const clean = args.ticketCode.trim().toUpperCase();
       if (args.offline) {
         await db.insert(schema.offlineQueue).values({
@@ -1812,10 +2060,23 @@ export const actions = {
           collectibleMinted: false,
         };
       }
-      await db
+      // Audit 2026-11-25: the status update is conditional on the
+      // ticket still being valid, so two simultaneous scans of one
+      // code cannot both succeed and mint two collectibles.
+      const updated = await db
         .update(schema.tickets)
         .set({ status: "checked_in", checkedInAt: new Date() })
-        .where(eq(schema.tickets.id, t.id));
+        .where(
+          and(eq(schema.tickets.id, t.id), eq(schema.tickets.status, "valid")),
+        )
+        .returning({ id: schema.tickets.id });
+      if (updated.length === 0) {
+        return {
+          result: "already_used",
+          holderName: t.holderName,
+          collectibleMinted: false,
+        };
+      }
       const evs = await db
         .select()
         .from(schema.events)
@@ -1843,6 +2104,7 @@ export const actions = {
       ),
     }),
     async handler(db, args, ctx) {
+      await requireSessionProfile(db, ctx); // Audit 2026-11-25: signed in members only.
       const queued = await db
         .select()
         .from(schema.offlineQueue)
@@ -1867,10 +2129,22 @@ export const actions = {
         const t = rows[0];
         let result = "invalid";
         if (t && t.status === "valid") {
-          await db
+          const synced = await db
             .update(schema.tickets)
             .set({ status: "checked_in", checkedInAt: new Date() })
-            .where(eq(schema.tickets.id, t.id));
+            .where(
+              and(eq(schema.tickets.id, t.id), eq(schema.tickets.status, "valid")),
+            )
+            .returning({ id: schema.tickets.id });
+          if (synced.length === 0) {
+            result = "already used";
+            await db
+              .update(schema.offlineQueue)
+              .set({ result, syncedAt: new Date() })
+              .where(eq(schema.offlineQueue.id, q.id));
+            results.push({ ticketCode: q.ticketCode, result });
+            continue;
+          }
           const evs = await db
             .select()
             .from(schema.events)
@@ -1910,7 +2184,8 @@ export const actions = {
         }),
       ),
     }),
-    async handler(db, args, _ctx) {
+    async handler(db, args, ctx) {
+      await requireSessionProfile(db, ctx); // Audit 2026-11-25: signed in members only.
       const rows = await db
         .select()
         .from(schema.offlineQueue)
@@ -1989,7 +2264,7 @@ export const actions = {
         }),
       ),
     }),
-    async handler(db, _args, _ctx) {
+    async handler(db, _args, ctx) {
       const tix = await db
         .select()
         .from(schema.tickets)
@@ -2013,7 +2288,15 @@ export const actions = {
         .map((e) => ({ name: e.name, ...holderGameStats(e.dates) }))
         .sort((a, b) => b.xp - a.xp || b.checkIns - a.checkIns)
         .slice(0, 10);
-      const profile = await getProfileRow(db);
+      // Audit 2026-11-25: "me" is only filled in for the device
+      // holding this profile's session token. Without it the caller
+      // is anonymous and sees an empty "me", never another member's.
+      let profile: Awaited<ReturnType<typeof getProfileRow>> = null;
+      try {
+        profile = await requireSessionProfile(db, ctx);
+      } catch {
+        profile = null;
+      }
       const myKey = (profile?.displayName ?? "").trim().toLowerCase();
       const mine = myKey ? byHolder.get(myKey) : undefined;
       const myStats = holderGameStats(mine?.dates ?? []);
@@ -2063,6 +2346,7 @@ export const actions = {
       ok: true;
       frame: "none" | "bronze" | "silver" | "gold" | "vip";
     }> {
+      await requireSessionProfile(db, ctx); // Audit 2026-11-25: signed in members only.
       const quest = QUESTS.find((q) => q.id === args.questId);
       if (!quest) throw new Error("That quest is not on the board.");
       const profile = await getProfileRow(db);
@@ -2153,6 +2437,7 @@ export const actions = {
       claimedAt: z.string(),
     }),
     async handler(db, _args, ctx): Promise<{ ok: true; name: string; claimedAt: string }> {
+      await requireSessionProfile(db, ctx); // Audit 2026-11-25: signed in members only.
       const profile = await getProfileRow(db);
       if (!profile || profile.accountId === null) {
         throw new Error("Join first, hold a ticket, then Soon is yours to claim.");
@@ -2255,6 +2540,7 @@ export const actions = {
     }),
     response: z.object({ id: z.number() }),
     async handler(db, args, ctx) {
+      await requireSessionProfile(db, ctx); // Audit 2026-11-25: signed in members only.
       let avatarImageKey = "";
       if (args.avatarStyle === "upload") {
         if (!args.avatarImageDataBase64) {
@@ -2290,6 +2576,7 @@ export const actions = {
     }),
     response: z.object({ ok: z.literal(true) }),
     async handler(db, args, ctx): Promise<{ ok: true }> {
+      await requireSessionProfile(db, ctx); // Audit 2026-11-25: signed in members only.
       if (args.action === "remove") {
         await db
           .delete(schema.friends)
@@ -2371,6 +2658,7 @@ export const actions = {
     }),
     response: z.object({ ok: z.literal(true) }),
     async handler(db, args, ctx): Promise<{ ok: true }> {
+      await requireSessionProfile(db, ctx); // Audit 2026-11-25: signed in members only.
       const rows = await db
         .select()
         .from(schema.going)
@@ -2477,6 +2765,7 @@ export const actions = {
     }),
     response: z.object({ id: z.number() }),
     async handler(db, args, ctx) {
+      await requireSessionProfile(db, ctx); // Audit 2026-11-25: signed in members only.
       const profile = await getProfileRow(db);
       if (!profile || !profile.displayName) {
         throw new Error("Set up your profile first so the chat knows your name.");
@@ -3117,6 +3406,10 @@ export const actions = {
       const email = args.email.toLowerCase();
       const existingEmail = await db.select().from(schema.accounts).where(eq(schema.accounts.email, email));
       if (existingEmail[0]) throw new Error("That email already has an account. Use Login with your user tag and PIN instead.");
+      // Audit 2026-11-25: no limit here meant anyone could flood any
+      // inbox and drain the 300/day Brevo allowance in minutes.
+      checkEmailCodeRateLimit(email);
+      recordEmailCodeRequest(email);
       const value = sixDigitCode();
       const codeHash = await hashEmailCode(email, value);
       const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
@@ -3217,8 +3510,8 @@ export const actions = {
       walletAddress: z.string().trim().max(220),
       ...avatarImageFields,
     }),
-    response: z.object({ ok: z.literal(true), id: z.number(), memberCount: z.number() }),
-    async handler(db, args, ctx): Promise<{ ok: true; id: number; memberCount: number }> {
+    response: z.object({ ok: z.literal(true), id: z.number(), memberCount: z.number(), sessionToken: z.string() }),
+    async handler(db, args, ctx): Promise<{ ok: true; id: number; memberCount: number; sessionToken: string }> {
       const handle = args.handle.replace(/^@/, "").toLowerCase();
       const email = args.email.toLowerCase();
       let avatarImageKey = "";
@@ -3244,20 +3537,17 @@ export const actions = {
       if (Date.now() - ver.createdAt.getTime() > 30 * 60 * 1000) {
         throw new Error("Your email verification has expired. Verify your email again to finish joining.");
       }
-      const inserted = await db.insert(schema.accounts).values({ displayName: args.displayName, handle, email, avatarStyle: args.avatarStyle, avatarGender: args.avatarGender, avatarHue: args.avatarHue, avatarImageKey, walletAddress: args.walletAddress, signInPinHash: await hashSignInPin(handle, args.pin) }).returning({ id: schema.accounts.id });
+      const inserted = await db.insert(schema.accounts).values({ displayName: args.displayName, handle, email, avatarStyle: args.avatarStyle, avatarGender: args.avatarGender, avatarHue: args.avatarHue, avatarImageKey, walletAddress: args.walletAddress, signInPinHash: hashSignInPinV2(handle, args.pin) }).returning({ id: schema.accounts.id });
       const row = inserted[0];
       if (!row) throw new Error("Could not create your account.");
       await db
         .update(schema.emailVerifications)
         .set({ consumed: 1 })
         .where(eq(schema.emailVerifications.id, ver.id));
-      const prof = await getProfileRow(db);
-      const values = { accountId: row.id, displayName: args.displayName, handle, avatarStyle: args.avatarStyle, avatarGender: args.avatarGender, avatarHue: args.avatarHue, avatarImageKey, frame: "none" as const, showOnMap: 0, showInChat: 1, updatedAt: new Date() };
-      if (prof) await db.update(schema.profiles).set(values).where(eq(schema.profiles.id, 1));
-      else await db.insert(schema.profiles).values({ id: 1, ...values });
+      const sessionToken = await issueProfileSession(db, { accountId: row.id, displayName: args.displayName, handle, avatarStyle: args.avatarStyle, avatarGender: args.avatarGender, avatarHue: args.avatarHue, avatarImageKey });
       const all = await db.select().from(schema.accounts);
       ctx.invalidateQueries();
-      return { ok: true, id: row.id, memberCount: all.length };
+      return { ok: true, id: row.id, memberCount: all.length, sessionToken };
     },
   },
 
@@ -3274,8 +3564,8 @@ export const actions = {
       avatarHue: z.number().int().min(0).max(360),
       ...avatarImageFields,
     }),
-    response: z.object({ ok: z.literal(true), id: z.number(), memberCount: z.number() }),
-    async handler(db, args, ctx): Promise<{ ok: true; id: number; memberCount: number }> {
+    response: z.object({ ok: z.literal(true), id: z.number(), memberCount: z.number(), sessionToken: z.string() }),
+    async handler(db, args, ctx): Promise<{ ok: true; id: number; memberCount: number; sessionToken: string }> {
       const handle = args.handle.replace(/^@/, "").toLowerCase();
       let avatarImageKey = "";
       if (args.avatarStyle === "upload") {
@@ -3288,16 +3578,13 @@ export const actions = {
       if (existingHandle[0]) throw new Error("That user tag is already taken. Pick another one.");
       const existingWallet = await db.select().from(schema.accounts).where(eq(schema.accounts.walletAddress, args.walletAddress));
       if (existingWallet[0]) throw new Error("That wallet already has a Doorlist account. Use Connect wallet to sign in instead.");
-      const inserted = await db.insert(schema.accounts).values({ displayName: args.displayName, handle, email: "", avatarStyle: args.avatarStyle, avatarGender: args.avatarGender, avatarHue: args.avatarHue, avatarImageKey, walletAddress: args.walletAddress, walletConnected: 1, walletNetwork: args.network, signInPinHash: await hashSignInPin(handle, args.pin) }).returning({ id: schema.accounts.id });
+      const inserted = await db.insert(schema.accounts).values({ displayName: args.displayName, handle, email: "", avatarStyle: args.avatarStyle, avatarGender: args.avatarGender, avatarHue: args.avatarHue, avatarImageKey, walletAddress: args.walletAddress, walletConnected: 1, walletNetwork: args.network, signInPinHash: hashSignInPinV2(handle, args.pin) }).returning({ id: schema.accounts.id });
       const row = inserted[0];
       if (!row) throw new Error("Could not create your account.");
-      const prof = await getProfileRow(db);
-      const values = { accountId: row.id, displayName: args.displayName, handle, avatarStyle: args.avatarStyle, avatarGender: args.avatarGender, avatarHue: args.avatarHue, avatarImageKey, frame: "none" as const, showOnMap: 0, showInChat: 1, updatedAt: new Date() };
-      if (prof) await db.update(schema.profiles).set(values).where(eq(schema.profiles.id, 1));
-      else await db.insert(schema.profiles).values({ id: 1, ...values });
+      const sessionToken = await issueProfileSession(db, { accountId: row.id, displayName: args.displayName, handle, avatarStyle: args.avatarStyle, avatarGender: args.avatarGender, avatarHue: args.avatarHue, avatarImageKey });
       const all = await db.select().from(schema.accounts);
       ctx.invalidateQueries();
-      return { ok: true, id: row.id, memberCount: all.length };
+      return { ok: true, id: row.id, memberCount: all.length, sessionToken };
     },
   },
 
@@ -3307,42 +3594,50 @@ export const actions = {
       handle: z.string().trim().min(2).max(30),
       pin: z.string().regex(/^\d{4,6}$/, "Enter the 4 to 6 digit PIN you chose when you joined."),
     }),
-    response: z.object({ ok: z.literal(true), displayName: z.string() }),
-    async handler(db, args, ctx): Promise<{ ok: true; displayName: string }> {
+    response: z.object({ ok: z.literal(true), displayName: z.string(), sessionToken: z.string() }),
+    async handler(db, args, ctx): Promise<{ ok: true; displayName: string; sessionToken: string }> {
       const handle = args.handle.replace(/^@/, "").toLowerCase();
+      // Audit 2026-11-25: 5 wrong PINs lock the tag for 15 minutes.
+      // A 4 digit PIN has only 10,000 values, so unlimited guessing
+      // was a real brute-force hole.
+      checkSignInRateLimit(handle);
       const rows = await db.select().from(schema.accounts).where(eq(schema.accounts.handle, handle));
       const acc = rows[0];
       if (!acc) throw new Error("No account with that user tag yet. Join first.");
       if (!acc.signInPinHash) {
         throw new Error("That account was created before sign in PINs. Sign in with its Tari wallet if it has one linked, or join again with a new tag.");
       }
-      const pinHash = await hashSignInPin(handle, args.pin);
-      if (pinHash !== acc.signInPinHash) {
+      const check = await verifySignInPin(handle, args.pin, acc.signInPinHash);
+      if (!check.ok) {
+        recordSignInFailure(handle);
         throw new Error("That PIN does not match this account. Check the digits and try again.");
       }
-      const prof = await getProfileRow(db);
-      const values = { accountId: acc.id, displayName: acc.displayName, handle: acc.handle, avatarStyle: acc.avatarStyle, avatarGender: acc.avatarGender, avatarHue: acc.avatarHue, avatarImageKey: acc.avatarImageKey, frame: "none" as const, showOnMap: 0, showInChat: 1, updatedAt: new Date() };
-      if (prof) await db.update(schema.profiles).set(values).where(eq(schema.profiles.id, 1));
-      else await db.insert(schema.profiles).values({ id: 1, ...values });
+      recordSignInSuccess(handle);
+      if (check.needsUpgrade) {
+        // Legacy unsalted hash: re-hash to scrypt now that the PIN is
+        // proven correct, so the weak hash stops existing.
+        await db
+          .update(schema.accounts)
+          .set({ signInPinHash: hashSignInPinV2(handle, args.pin) })
+          .where(eq(schema.accounts.id, acc.id));
+      }
+      const sessionToken = await issueProfileSession(db, { accountId: acc.id, displayName: acc.displayName, handle: acc.handle, avatarStyle: acc.avatarStyle, avatarGender: acc.avatarGender, avatarHue: acc.avatarHue, avatarImageKey: acc.avatarImageKey });
       ctx.invalidateQueries();
-      return { ok: true, displayName: acc.displayName };
+      return { ok: true, displayName: acc.displayName, sessionToken };
     },
   },
 
   signInWithWallet: {
     description: "Signs in the member whose account is linked to the connected Tari wallet address and restores their profile.",
     input: z.object({ walletAddress: z.string().trim().min(8).max(220) }),
-    response: z.object({ ok: z.literal(true), displayName: z.string() }),
-    async handler(db, args, ctx): Promise<{ ok: true; displayName: string }> {
+    response: z.object({ ok: z.literal(true), displayName: z.string(), sessionToken: z.string() }),
+    async handler(db, args, ctx): Promise<{ ok: true; displayName: string; sessionToken: string }> {
       const rows = await db.select().from(schema.accounts).where(eq(schema.accounts.walletAddress, args.walletAddress));
       const acc = rows[0];
       if (!acc) throw new Error("No Doorlist account is linked to that wallet yet. Create an account first, then link your wallet in your profile.");
-      const prof = await getProfileRow(db);
-      const values = { accountId: acc.id, displayName: acc.displayName, handle: acc.handle, avatarStyle: acc.avatarStyle, avatarGender: acc.avatarGender, avatarHue: acc.avatarHue, avatarImageKey: acc.avatarImageKey, frame: "none" as const, showOnMap: 0, showInChat: 1, updatedAt: new Date() };
-      if (prof) await db.update(schema.profiles).set(values).where(eq(schema.profiles.id, 1));
-      else await db.insert(schema.profiles).values({ id: 1, ...values });
+      const sessionToken = await issueProfileSession(db, { accountId: acc.id, displayName: acc.displayName, handle: acc.handle, avatarStyle: acc.avatarStyle, avatarGender: acc.avatarGender, avatarHue: acc.avatarHue, avatarImageKey: acc.avatarImageKey });
       ctx.invalidateQueries();
-      return { ok: true, displayName: acc.displayName };
+      return { ok: true, displayName: acc.displayName, sessionToken };
     },
   },
 
@@ -3355,6 +3650,10 @@ export const actions = {
     }),
     response: z.object({ ok: z.literal(true) }),
     async handler(db, args, ctx): Promise<{ ok: true }> {
+      const profile = await requireSessionProfile(db, ctx);
+      if (profile.accountId !== args.accountId) {
+        throw new Error("That account belongs to another member.");
+      }
       const rows = await db.select().from(schema.accounts).where(eq(schema.accounts.id, args.accountId));
       if (!rows[0]) throw new Error("That account no longer exists.");
       await db
@@ -3373,6 +3672,10 @@ export const actions = {
     }),
     response: z.object({ ok: z.literal(true) }),
     async handler(db, args, ctx): Promise<{ ok: true }> {
+      const profile = await requireSessionProfile(db, ctx);
+      if (profile.accountId !== args.accountId) {
+        throw new Error("That account belongs to another member.");
+      }
       const rows = await db.select().from(schema.accounts).where(eq(schema.accounts.id, args.accountId));
       if (!rows[0]) throw new Error("That account no longer exists.");
       await db
@@ -3400,8 +3703,8 @@ export const actions = {
     input: z.object({}),
     response: z.object({ ok: z.literal(true) }),
     async handler(db, _args, ctx): Promise<{ ok: true }> {
-      const prof = await getProfileRow(db);
-      if (!prof || prof.accountId === null) {
+      const prof = await requireSessionProfile(db, ctx);
+      if (prof.accountId === null) {
         throw new Error("You are not signed in, so there is no account to delete here.");
       }
       const accs = await db
@@ -3603,6 +3906,7 @@ export const actions = {
     }),
     response: z.object({ ok: z.literal(true) }),
     async handler(db, args, ctx): Promise<{ ok: true }> {
+      await requireSessionProfile(db, ctx); // Audit 2026-11-25: signed in members only.
       if (args.announcementPlatform === "x") {
         throw new Error(
           "That announcement platform is not supported.",

@@ -13,17 +13,26 @@ import {
   WALLET_DISCOUNT_RATE,
   XP_PER_CHECK_IN,
   buildVerificationEmail,
+  checkEmailCodeRateLimit,
+  checkSignInRateLimit,
   dropPendingEmailCode,
   hashEmailCode,
+  hashSessionToken,
   hashSignInPin,
+  hashSignInPinV2,
   holderGameStats,
   emailImageBaseUrl,
   hostedImagesForBrevo,
   selectEmailProvider,
   sendVerificationEmail,
+  issueSessionToken,
+  recordEmailCodeRequest,
+  recordSignInFailure,
+  recordSignInSuccess,
   sixDigitCode,
   stashPendingEmailCode,
   takePendingEmailCode,
+  verifySignInPin,
   walletPriceOf,
 } from "../actions-ported";
 
@@ -429,15 +438,38 @@ describe("updateEvent", () => {
     return inserted[0].id as number;
   }
 
-  const ctx = {
-    blobs: {} as any,
-    invalidateQueries: () => {},
-    viewer: null,
-  } as any;
+  // Audit 2026-11-25: updateEvent is a signed-in action now, so the
+  // tests sign in first: a profile row carrying the hash of a known
+  // test token, and a ctx that presents that token.
+  async function signedCtx(db: any) {
+    const { hashSessionToken } = await import("../actions-ported");
+    const schema = await import("../schema");
+    await db.insert(schema.profiles).values({
+      id: 1,
+      accountId: null,
+      displayName: "Test",
+      handle: "test",
+      avatarStyle: "m-classic",
+      avatarGender: "male",
+      avatarHue: 0,
+      frame: "none",
+      showOnMap: 0,
+      showInChat: 1,
+      sessionTokenHash: hashSessionToken("test-token"),
+      updatedAt: new Date(),
+    });
+    return {
+      blobs: {} as any,
+      invalidateQueries: () => {},
+      viewer: null,
+      sessionTokenHash: hashSessionToken("test-token"),
+    } as any;
+  }
 
   test("updates venue and capacity when nothing is sold", async () => {
     const db = await freshDb();
     const id = await seedEvent(db);
+    const ctx = await signedCtx(db);
     const { actions } = await import("../actions-ported");
     const schema = await import("../schema");
     const { eq } = await import("drizzle-orm");
@@ -465,6 +497,7 @@ describe("updateEvent", () => {
   test("refuses when tickets have been sold", async () => {
     const db = await freshDb();
     const id = await seedEvent(db);
+    const ctx = await signedCtx(db);
     const schema = await import("../schema");
     await db.insert(schema.ticketTypes).values({
       eventId: id,
@@ -490,9 +523,271 @@ describe("updateEvent", () => {
 
   test("refuses an event that does not exist", async () => {
     const db = await freshDb();
+    const ctx = await signedCtx(db);
     const { actions } = await import("../actions-ported");
     await expect(
       actions.updateEvent.handler(db, { eventId: 999, capacity: 30 }, ctx),
     ).rejects.toThrow("does not exist");
+  });
+});
+
+// Security audit 2026-11-25 (internal audit): the fixes for the
+// critical and high findings. These tests pin the behaviour so a
+// later change cannot silently reopen the holes.
+describe("security audit 2026-11-25", () => {
+  async function freshDb() {
+    const { createClient } = await import("@libsql/client");
+    const { drizzle } = await import("drizzle-orm/libsql");
+    const { readdir, readFile } = await import("node:fs/promises");
+    const path = await import("node:path");
+    const { fileURLToPath } = await import("node:url");
+    const client = createClient({ url: "file::memory:" });
+    const db = drizzle(client, { schema: await import("../schema") });
+    const dir = path.join(
+      path.dirname(fileURLToPath(import.meta.url)),
+      "..",
+      "..",
+      "drizzle",
+    );
+    for (const file of (await readdir(dir)).filter((f) => f.endsWith(".sql")).sort()) {
+      const sql = await readFile(path.join(dir, file), "utf8");
+      const statements = sql.includes("--> statement-breakpoint")
+        ? sql.split("--> statement-breakpoint").map((s) => s.trim()).filter(Boolean)
+        : [sql.trim()];
+      for (const stmt of statements) await client.execute(stmt);
+    }
+    return db;
+  }
+
+  function baseCtx() {
+    return { blobs: {} as any, invalidateQueries: () => {}, viewer: null } as any;
+  }
+  function ctxFor(token: string | null) {
+    const ctx = baseCtx();
+    if (token) ctx.sessionTokenHash = hashSessionToken(token);
+    return ctx;
+  }
+
+  async function signUpMember(db: any, handle: string, email: string, pin = "2468") {
+    const schema = await import("../schema");
+    const { actions } = await import("../actions-ported");
+    await db.insert(schema.emailVerifications).values({
+      email,
+      codeHash: "test",
+      expiresAt: new Date(Date.now() + 10 * 60 * 1000),
+      verified: 1,
+      consumed: 0,
+      createdAt: new Date(),
+    });
+    const res = await actions.signUp.handler(db, {
+      displayName: handle,
+      handle,
+      email,
+      pin,
+      avatarStyle: "m-classic",
+      avatarGender: "male",
+      avatarHue: 0,
+      walletAddress: "",
+      avatarImageDataBase64: "",
+      avatarImageMimeType: "",
+    }, baseCtx());
+    return res as { ok: true; id: number; memberCount: number; sessionToken: string };
+  }
+
+  async function seedEventWithType(db: any) {
+    const schema = await import("../schema");
+    const inserted = await db.insert(schema.events).values({
+      title: "Audit Demo",
+      description: "",
+      cover: "summit",
+      category: "web3",
+      startsAt: new Date("2026-11-29T22:00:00.000Z"),
+      timezone: "PST",
+      venueName: "Online",
+      address: "",
+      locality: "",
+      lat: null,
+      lng: null,
+      entrance: "",
+      zone: "",
+      capacity: 10,
+      organiserName: "Doorlist",
+      venuePartner: "Doorlist",
+      organiserBps: 8000,
+      venueBps: 2000,
+      refundCutoffHours: 24,
+      status: "live",
+    }).returning({ id: schema.events.id });
+    const eventId = inserted[0].id as number;
+    const types = await db.insert(schema.ticketTypes).values({
+      eventId,
+      name: "General",
+      priceTari: 10,
+      fiatLabel: "10 TARI",
+      quantity: 10,
+    }).returning({ id: schema.ticketTypes.id });
+    return { eventId, ticketTypeId: types[0].id as number };
+  }
+
+  test("scrypt PIN hash: salted, slow, and verifies only the right PIN", async () => {
+    const a = hashSignInPinV2("alex_nights", "2468");
+    const b = hashSignInPinV2("alex_nights", "2468");
+    expect(a).toMatch(/^scrypt\$[0-9a-f]{32}\$[0-9a-f]{128}$/);
+    expect(a).not.toBe(b); // random salt: same PIN, different hash
+    expect(a).not.toContain("2468");
+    expect((await verifySignInPin("alex_nights", "2468", a)).ok).toBe(true);
+    expect((await verifySignInPin("alex_nights", "1357", a)).ok).toBe(false);
+    expect((await verifySignInPin("sam_gigs", "2468", a)).ok).toBe(false);
+  });
+
+  test("legacy SHA-256 PIN hash still verifies once, flagged for upgrade", async () => {
+    const legacy = await hashSignInPin("alex_nights", "2468");
+    const check = await verifySignInPin("alex_nights", "2468", legacy);
+    expect(check.ok).toBe(true);
+    expect(check.needsUpgrade).toBe(true);
+    expect((await verifySignInPin("alex_nights", "1357", legacy)).ok).toBe(false);
+  });
+
+  test("sign in locks after 5 wrong PINs and clears on success", () => {
+    const handle = "lockout-test";
+    for (let i = 0; i < 5; i++) recordSignInFailure(handle);
+    expect(() => checkSignInRateLimit(handle)).toThrow("Too many wrong PINs");
+    recordSignInSuccess(handle);
+    expect(() => checkSignInRateLimit(handle)).not.toThrow();
+  });
+
+  test("email codes: 60 second gap and 3 per hour", () => {
+    const email = "rate-limit-test@example.com";
+    recordEmailCodeRequest(email);
+    expect(() => checkEmailCodeRateLimit(email)).toThrow("Wait a minute");
+    const other = "rate-limit-3-per-hour@example.com";
+    recordEmailCodeRequest(other);
+    recordEmailCodeRequest(other);
+    recordEmailCodeRequest(other);
+    expect(() => checkEmailCodeRateLimit(other)).toThrow("Too many codes");
+  });
+
+  test("sign up issues a session token; getProfile needs it", async () => {
+    const db = await freshDb();
+    const { actions } = await import("../actions-ported");
+    const res = await signUpMember(db, "audit_one", "audit-one@example.com");
+    expect(res.sessionToken).toMatch(/^[0-9a-f]{64}$/);
+    const anon = await actions.getProfile.handler(db, {}, baseCtx());
+    expect(anon.profile).toBeNull();
+    const mine = await actions.getProfile.handler(db, {}, ctxFor(res.sessionToken));
+    expect(mine.profile?.handle).toBe("audit_one");
+    const wrong = await actions.getProfile.handler(db, {}, ctxFor(issueSessionToken()));
+    expect(wrong.profile).toBeNull();
+  });
+
+  test("gated actions refuse anonymous callers and accept the token holder", async () => {
+    const db = await freshDb();
+    const { actions } = await import("../actions-ported");
+    const res = await signUpMember(db, "audit_two", "audit-two@example.com");
+    const eventArgs = {
+      title: "Audit Event",
+      description: "",
+      cover: "summit" as const,
+      category: "web3" as const,
+      startsAt: "2026-11-29T22:00:00.000Z",
+      timezone: "PST",
+      venueName: "Online",
+      address: "",
+      locality: "",
+      lat: null,
+      lng: null,
+      entrance: "",
+      zone: "",
+      capacity: 10,
+      organiserName: "Doorlist",
+      venuePartner: "Doorlist",
+      organiserBps: 8000,
+      refundCutoffHours: 24,
+      types: [{ name: "General", priceTari: 10, fiatLabel: "10 TARI", quantity: 10 }],
+    };
+    await expect(actions.createEvent.handler(db, eventArgs, baseCtx())).rejects.toThrow(
+      "not signed in",
+    );
+    const created = await actions.createEvent.handler(db, eventArgs, ctxFor(res.sessionToken));
+    expect(typeof created.id).toBe("number");
+  });
+
+  test("listMyTickets shows only the caller's own tickets", async () => {
+    const db = await freshDb();
+    const { actions } = await import("../actions-ported");
+    const schema = await import("../schema");
+    const one = await signUpMember(db, "audit_a", "audit-a@example.com");
+    const two = await signUpMember(db, "audit_b", "audit-b@example.com");
+    const { eventId } = await seedEventWithType(db);
+    for (const [accountId, code] of [[one.id, "DLAUDIT1"], [two.id, "DLAUDIT2"]] as const) {
+      await db.insert(schema.tickets).values({
+        eventId,
+        ticketTypeId: 1,
+        code,
+        holderName: "Test",
+        source: "buy",
+        priceLockedTari: 10,
+        status: "valid",
+        buyerAccountId: accountId,
+      });
+    }
+    // The profile row holds one signed-in member at a time, so each
+    // member signs back in (fresh token) before reading their tickets.
+    const oneAgain = await actions.signInByHandle.handler(db, { handle: "audit_a", pin: "2468" }, baseCtx());
+    const mine = await actions.listMyTickets.handler(db, {}, ctxFor(oneAgain.sessionToken));
+    expect(mine.tickets.map((t: any) => t.code)).toEqual(["DLAUDIT1"]);
+    const twoAgain = await actions.signInByHandle.handler(db, { handle: "audit_b", pin: "2468" }, baseCtx());
+    const theirs = await actions.listMyTickets.handler(db, {}, ctxFor(twoAgain.sessionToken));
+    expect(theirs.tickets.map((t: any) => t.code)).toEqual(["DLAUDIT2"]);
+    await expect(actions.listMyTickets.handler(db, {}, baseCtx())).rejects.toThrow("not signed in");
+  });
+
+  test("second scan of one ticket is already_used and mints no second collectible", async () => {
+    const db = await freshDb();
+    const { actions } = await import("../actions-ported");
+    const schema = await import("../schema");
+    const member = await signUpMember(db, "audit_door", "audit-door@example.com");
+    const { eventId } = await seedEventWithType(db);
+    await db.insert(schema.tickets).values({
+      eventId,
+      ticketTypeId: 1,
+      code: "DLDOOR1",
+      holderName: "Audit Door",
+      source: "buy",
+      priceLockedTari: 10,
+      status: "valid",
+      buyerAccountId: member.id,
+    });
+    const ctx = ctxFor(member.sessionToken);
+    const first = await actions.checkIn.handler(db, { eventId, ticketCode: "DLDOOR1", offline: false }, ctx);
+    expect(first.result).toBe("valid");
+    expect(first.collectibleMinted).toBe(true);
+    const second = await actions.checkIn.handler(db, { eventId, ticketCode: "dldoor1", offline: false }, ctx);
+    expect(second.result).toBe("already_used");
+    expect(second.collectibleMinted).toBe(false);
+    const collectibles = await db.select().from(schema.collectibles);
+    expect(collectibles).toHaveLength(1);
+  });
+
+  test("wallet discount only applies to the session holder of that account", async () => {
+    const db = await freshDb();
+    const { actions } = await import("../actions-ported");
+    const schema = await import("../schema");
+    const { eq } = await import("drizzle-orm");
+    const member = await signUpMember(db, "audit_wallet", "audit-wallet@example.com");
+    await db.update(schema.accounts).set({ walletAddress: "otl_test_wallet", walletConnected: 1, walletNetwork: "esmeralda" }).where(eq(schema.accounts.id, member.id));
+    const { ticketTypeId } = await seedEventWithType(db);
+    // A guest buy (no account claimed) pays full price.
+    const guest = await actions.buyTicket.handler(db, { ticketTypeId, holderName: "Audit Wallet", buyerAccountId: null, txId: "", network: "" }, baseCtx());
+    expect(guest.priceChargedTari).toBe(10);
+    expect(guest.walletDiscount).toBe(false);
+    // Passing the account id without that member's session is refused:
+    // otherwise anyone could attach tickets to someone else's account.
+    await expect(actions.buyTicket.handler(db, { ticketTypeId, holderName: "Audit Wallet", buyerAccountId: member.id, txId: "", network: "" }, baseCtx())).rejects.toThrow("not signed in");
+    // The account's own session: 25 percent off, 7.5 charged.
+    const mine = await actions.buyTicket.handler(db, { ticketTypeId, holderName: "Audit Wallet", buyerAccountId: member.id, txId: "", network: "" }, ctxFor(member.sessionToken));
+    expect(mine.priceChargedTari).toBe(7.5);
+    expect(mine.discountTari).toBe(2.5);
+    expect(mine.walletDiscount).toBe(true);
   });
 });

@@ -6,7 +6,7 @@ useQueryClient,
 } from "@tanstack/react-query";
 import { SafeAreaTopScrim } from "./safe-area";
 import { FIELDS } from "./fields";
-import { api, type ApiResponse } from "./api";
+import { api, setSessionToken, clearSessionToken, type ApiResponse } from "./api";
 import {
 AnimatedLogo,
 Avatar,
@@ -524,7 +524,8 @@ function AccountPanel({
         avatarImageDataBase64: uploadPhoto?.dataBase64 ?? "",
         avatarImageMimeType: uploadPhoto?.mimeType ?? "",
       }),
-    onSuccess: () => {
+    onSuccess: (data) => {
+      if (data.sessionToken) setSessionToken(data.sessionToken);
       refreshProfile();
       onDone?.();
     },
@@ -533,7 +534,8 @@ function AccountPanel({
   const signIn = useMutation({
     mutationFn: async () =>
       await api.signInByHandle({ handle: handle.trim(), pin: pin.trim() }),
-    onSuccess: () => {
+    onSuccess: (data) => {
+      if (data.sessionToken) setSessionToken(data.sessionToken);
       refreshProfile();
       onDone?.();
     },
@@ -542,7 +544,8 @@ function AccountPanel({
   const walletSignIn = useMutation({
     mutationFn: async (walletAddress: string) =>
       await api.signInWithWallet({ walletAddress }),
-    onSuccess: () => {
+    onSuccess: (data) => {
+      if (data.sessionToken) setSessionToken(data.sessionToken);
       refreshProfile();
       onDone?.();
     },
@@ -562,7 +565,8 @@ function AccountPanel({
         avatarImageDataBase64: uploadPhoto?.dataBase64 ?? "",
         avatarImageMimeType: uploadPhoto?.mimeType ?? "",
       }),
-    onSuccess: () => {
+    onSuccess: (data) => {
+      if (data.sessionToken) setSessionToken(data.sessionToken);
       refreshProfile();
       onDone?.();
     },
@@ -7067,6 +7071,7 @@ function ProfileSheet({
   const signOut = useMutation({
     mutationFn: async () => await api.signOut({}),
     onSuccess: () => {
+      clearSessionToken();
       queryClient.invalidateQueries({ queryKey: ["profile"] });
       onSignedOut?.();
       onClose();
@@ -7078,6 +7083,7 @@ function ProfileSheet({
   const deleteAccount = useMutation({
     mutationFn: async () => await api.deleteAccount({}),
     onSuccess: () => {
+      clearSessionToken();
       queryClient.invalidateQueries({ queryKey: ["profile"] });
       onSignedOut?.();
       onClose();
