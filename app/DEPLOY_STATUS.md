@@ -1,5 +1,43 @@
 # Doorlist on Vercel — build status (2026-11-24)
 
+## On-chain create dry-run, second blocker: wallet could not reach the indexer 2026-11-25
+
+After the CBOR fix, the wallet's own dry run failed differently:
+"Could not reach the Tari indexer at https://ootle-indexer-a.tari.com.
+(Failed to fetch)", and on the next tap the request never settled,
+leaving the button stuck on "Creating on chain…" for over two minutes.
+Nothing was submitted either time. Root cause, in two parts:
+(1) the dry run is built, signed and sealed inside the wallet
+(Sapient) — the indexer's /transactions/dry-run endpoint only accepts
+a signed, sealed envelope, and sealing needs the wallet's private key,
+which the server never has. So a faithful execution dry run cannot
+move server-side; verified directly against the live Esmeralda
+indexer (an unsigned transaction's CBOR is rejected with "Failed to
+decode transaction"). (2) The app's dry-run call had no timeout, so
+a wallet request that never settles leaves the button disabled
+forever, and an indexer-reachability failure was treated the same as
+a rejected transaction, blocking the member even though the
+transaction itself was never judged.
+Fix: new server action dryRunCreateEvent (server/actions-ported.ts)
+— a pre-flight, honestly named: from the server that can reach the
+indexer it checks the indexer answers, the template is published
+there, the account component exists there, the sale window is open
+at the current epoch, and the instruction is in the wallet's shape
+(validateCreateEventInstruction). Live-verified against the real
+Esmeralda indexer: passed, epoch 13402 (the first version failed
+its own check because the template lookup used the prefixed
+template_ address; the indexer takes bare hex, and the test stub
+now 400s a prefixed address). The client (App.tsx createDemoEvent)
+now runs the pre-flight first, then the wallet dry run under a
+45-second timeout (client/src/dry-run.ts withTimeout +
+classifyDryRunError); an indexer-unreachable dry run now offers a
+"Continue anyway — Sapient still asks me to approve" button instead
+of blocking, while a real rejection still stops. The buy path was
+checked and has no dry run and no direct indexer fetch, so it needs
+no change. Tests 88/88 (64 + 24 new: 11 client, 13 server),
+typecheck clean, build clean. Nothing was submitted on chain; the
+user retries the same tap on Render once this deploy lands.
+
 ## On-chain create-event dry-run fix 2026-11-25
 
 The "Create demo event on chain" dry run failed before anything was

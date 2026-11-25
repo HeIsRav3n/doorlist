@@ -44,6 +44,7 @@ import {
   buildCreateEventInstruction,
   buildWithdrawInstruction,
 } from "./tari-instructions";
+import { classifyDryRunError, withTimeout } from "./dry-run";
 import type { PlaceRef } from "./components";
 
 type EventT = ApiResponse<typeof api, "listEvents">["events"][number];
@@ -5340,6 +5341,8 @@ function TariTab() {
   const [caps] = useState<string>("");
   const [createBusy, setCreateBusy] = useState(false);
   const [createMsg, setCreateMsg] = useState("");
+  const [showContinueWithoutDryRun, setShowContinueWithoutDryRun] =
+    useState(false);
   const [createdComponent, setCreatedComponent] = useState("");
   const [createdTx, setCreatedTx] = useState("");
   const [copiedAddr, setCopiedAddr] = useState("");
@@ -5417,15 +5420,23 @@ function TariTab() {
     !!profileQ.data?.profile?.walletConnected;
 
   /* Creates the demo event as a real component of the published
-     template on Esmeralda. A dry run goes first and never prompts;
-     only a passing dry run is followed by the real call through the
-     transaction request trio. The new component address is read
-     back from the submitted transaction's own result and from the
-     indexer lookup, and only an address actually found there is
-     saved. Any failure shows the wallet or chain reason in plain
-     words and saves nothing. */
-  const createDemoEvent = async () => {
+     template on Esmeralda. Two checks go first and neither prompts:
+     the server pre-flight (indexer, template, account, sale window,
+     instruction shape — everything checkable without the wallet), then
+     the wallet's own dry run, under a 45-second timeout so a request
+     that never settles cannot stick the button. Only a passing dry
+     run is followed by the real call through the transaction request
+     trio. If the wallet alone cannot reach the indexer, the dry run
+     never judged the transaction, so the member is offered a
+     continue-anyway path instead of being blocked: Sapient still asks
+     for approval first, and the chain rejects an invalid transaction.
+     The new component address is read back from the submitted
+     transaction's own result and from the indexer lookup, and only an
+     address actually found there is saved. Any failure shows the
+     wallet or chain reason in plain words and saves nothing. */
+  const createDemoEvent = async (skipDryRun = false) => {
     setCreateMsg("");
+    setShowContinueWithoutDryRun(false);
     setCreateBusy(true);
     try {
       const cfg = savedConfig;
@@ -5474,25 +5485,76 @@ function TariTab() {
           venueBps: 2000,
         }),
       ];
+      // Server pre-flight first: the server can reach the Esmeralda
+      // indexer and checks the template, the account, the sale window
+      // and the instruction shape. A failure here would also fail the
+      // wallet dry run, so the member gets this plain reason and the
+      // wallet is never asked. A full execution dry run cannot run
+      // server-side — sealing the transaction needs the wallet's key
+      // — so a passing pre-flight still goes through the wallet dry
+      // run below, under its timeout.
+      try {
+        const preflight = await withTimeout(
+          api.dryRunCreateEvent({
+            templateAddress: tpl,
+            accountComponent: account,
+            saleStartEpoch: saleStart,
+            saleEndEpoch: DEMO_SALE_END_EPOCH,
+            eventEpoch: DEMO_EVENT_EPOCH,
+            refundDeadlineEpoch: DEMO_REFUND_DEADLINE_EPOCH,
+            maxFee: "500000",
+            instructions,
+          }),
+          35000,
+          "The server's pre-flight check did not answer in 35 seconds, so nothing was sent. Try again in a moment.",
+        );
+        if (!preflight.passed) {
+          setCreateMsg(
+            preflight.reason ||
+              "The pre-flight check did not pass, so nothing was submitted.",
+          );
+          return;
+        }
+      } catch (e) {
+        setCreateMsg(
+          e instanceof Error
+            ? e.message
+            : "The pre-flight check failed, so nothing was submitted.",
+        );
+        return;
+      }
       const p = await ensureTariConnector();
       if (!p || p.isAvailable === false) {
         throw new Error(
           "No Tari wallet found in this browser. Install Sapient or open Doorlist inside Tari Universe, then try again.",
         );
       }
-      try {
-        const dry = (await p.request({
-          method: "tari_signAndSubmitTransaction",
-          params: { instructions, maxFee: "500000", dryRun: true },
-        })) as { error?: string } | null;
-        if (dry && typeof dry === "object" && dry.error) {
-          throw new Error(dry.error);
+      if (!skipDryRun) {
+        try {
+          const dry = (await withTimeout(
+            p.request({
+              method: "tari_signAndSubmitTransaction",
+              params: { instructions, maxFee: "500000", dryRun: true },
+            }),
+            45000,
+            "The wallet's dry run did not answer in 45 seconds, so nothing was submitted.",
+          )) as { error?: string } | null;
+          if (dry && typeof dry === "object" && dry.error) {
+            throw new Error(dry.error);
+          }
+        } catch (e) {
+          if (classifyDryRunError(e) === "indexer-unreachable") {
+            setCreateMsg(
+              "The wallet could not reach the Tari indexer, so the dry run could not check the transaction in advance. The server's own checks passed, and nothing has been sent. You can continue anyway — Sapient still asks you to approve the real transaction first, and the chain will reject it if it is invalid.",
+            );
+            setShowContinueWithoutDryRun(true);
+            return;
+          }
+          setCreateMsg(
+            `The dry run did not pass, so nothing was submitted. ${walletErrorText(e, "pay")}`,
+          );
+          return;
         }
-      } catch (e) {
-        setCreateMsg(
-          `The dry run did not pass, so nothing was submitted. ${walletErrorText(e, "pay")}`,
-        );
-        return;
       }
       const submitted = await runTransactionRequest(p, {
         kind: "instructions",
@@ -5627,6 +5689,18 @@ function TariTab() {
             style={{ background: "var(--accent)", color: "#fff" }}
           >
             {createBusy ? "Creating on chain…" : "Create demo event on chain"}
+          </button>
+        )}
+        {showContinueWithoutDryRun && walletConnected && !componentAddress && (
+          <button
+            type="button"
+            aria-label="Continue without the dry run"
+            disabled={createBusy}
+            onClick={() => void createDemoEvent(true)}
+            className="dl-press mt-3 rounded-full px-4 py-2 text-sm font-bold"
+            style={{ background: "var(--accent)", color: "#fff" }}
+          >
+            Continue anyway — Sapient still asks me to approve
           </button>
         )}
         {createMsg && (

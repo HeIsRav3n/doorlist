@@ -1124,6 +1124,61 @@ async function issueProfileSession(
   return token;
 }
 
+// Validates one create_event instruction against the shape the wallet
+// deserializes (tari_ootle_transaction 0.54.0, Instruction::CallFunction):
+// { CallFunction: { address: <bare 64 hex, the template_ prefix
+// stripped>, function: "create_event", args: [11 x { Literal: <hex> }] } }.
+// Returns null when the shape is right, otherwise a plain reason.
+// Used by the dryRunCreateEvent pre-flight so a malformed instruction
+// is caught on the server with a named reason, instead of failing in
+// the wallet with the generic "data did not match any variant of
+// untagged enum TransactionInput".
+export function validateCreateEventInstruction(
+  instruction: unknown,
+  templateAddress: string,
+): string | null {
+  if (!instruction || typeof instruction !== "object" || Array.isArray(instruction)) {
+    return "the instruction is not an object";
+  }
+  const keys = Object.keys(instruction as Record<string, unknown>);
+  if (keys.length !== 1 || keys[0] !== "CallFunction") {
+    return "the instruction is not a CallFunction";
+  }
+  const call = (instruction as { CallFunction?: unknown }).CallFunction;
+  if (!call || typeof call !== "object" || Array.isArray(call)) {
+    return "CallFunction has no body";
+  }
+  const body = call as Record<string, unknown>;
+  const expectedAddress = templateAddress.replace(/^template_/, "");
+  if (body.address !== expectedAddress) {
+    return "CallFunction.address is not the template's bare 64-hex address";
+  }
+  if (body.function !== "create_event") {
+    return 'CallFunction.function is not "create_event"';
+  }
+  if (!Array.isArray(body.args)) {
+    return "CallFunction.args is not a list";
+  }
+  if (body.args.length !== 11) {
+    return `CallFunction.args has ${body.args.length} entries, expected 11 for create_event`;
+  }
+  for (let i = 0; i < body.args.length; i++) {
+    const arg = body.args[i] as Record<string, unknown> | null;
+    if (
+      !arg ||
+      typeof arg !== "object" ||
+      Array.isArray(arg) ||
+      Object.keys(arg).length !== 1 ||
+      typeof arg.Literal !== "string" ||
+      !/^[0-9a-fA-F]+$/.test(arg.Literal) ||
+      arg.Literal.length % 2 !== 0
+    ) {
+      return `argument ${i + 1} is not a CBOR { Literal: "<hex>" }`;
+    }
+  }
+  return null;
+}
+
 export const actions = {
   getProfile: {
     description: "Returns the user's Doorlist profile and avatar settings.",
@@ -3226,6 +3281,170 @@ export const actions = {
         }
       }
       return { checkedAt: new Date().toISOString(), networks };
+    },
+  },
+
+  // Pre-flight for "Create demo event on chain", run on the server
+  // before the wallet is asked for anything.
+  //
+  // Why this exists, and what it honestly is: on 2026-11-25 the wallet's
+  // own dry run (tari_signAndSubmitTransaction with dryRun: true) failed
+  // in the browser with "Could not reach the Tari indexer at
+  // https://ootle-indexer-a.tari.com. (Failed to fetch)", and on the next
+  // tap the request never settled at all, leaving the button stuck on
+  // "Creating on chain…". The dry run is built, signed and sealed inside
+  // the wallet (Sapient): the indexer's /transactions/dry-run endpoint
+  // only accepts a signed, sealed envelope, and sealing needs the
+  // wallet's private key, which the server never has and must never ask
+  // for. So a faithful execution dry run cannot move server-side, and
+  // this action does not pretend to be one.
+  //
+  // What it does check, from the server that can reach the indexer
+  // (the same fetch the Live status check already proves works): the
+  // Esmeralda indexer answers, the template is published there, the
+  // organiser's account component exists there, the sale window is
+  // still open at the current epoch, and the instruction JSON is in
+  // the wallet's own shape (CallFunction with a bare 64-hex address
+  // and every argument a CBOR { Literal }). Anything that fails here
+  // would also fail the wallet dry run, so the client stops with this
+  // plain reason instead of asking the wallet. Anything that passes
+  // here still goes through the wallet's dry run afterwards — with a
+  // timeout, and with a continue-anyway path when the wallet alone
+  // cannot reach the indexer.
+  dryRunCreateEvent: {
+    description:
+      "Server-side pre-flight for creating the demo event on chain: checks the Esmeralda indexer, template, account component, sale window and instruction shape. Not a full execution dry run — that needs the wallet's signature.",
+    input: z.object({
+      templateAddress: z
+        .string()
+        .regex(/^template_[0-9a-fA-F]{64}$/, "templateAddress must be template_ plus 64 hex"),
+      accountComponent: z
+        .string()
+        .regex(/^component_[0-9a-fA-F]{64}$/, "accountComponent must be component_ plus 64 hex"),
+      saleStartEpoch: z.number().int().nonnegative(),
+      saleEndEpoch: z.number().int().nonnegative(),
+      eventEpoch: z.number().int().nonnegative(),
+      refundDeadlineEpoch: z.number().int().nonnegative(),
+      maxFee: z.string().regex(/^\d+$/, "maxFee must be a whole number of micro-TARI"),
+      instructions: z.array(z.unknown()).min(1).max(1),
+    }),
+    response: z.object({
+      passed: z.boolean(),
+      reason: z.string(),
+      currentEpoch: z.number().nullable(),
+      checkedAt: z.string(),
+    }),
+    async handler(_db, args, _ctx) {
+      const checkedAt = new Date().toISOString();
+      const fail = (reason: string, currentEpoch: number | null = null) => ({
+        passed: false,
+        reason,
+        currentEpoch,
+        checkedAt,
+      });
+      const shapeError = validateCreateEventInstruction(
+        args.instructions[0],
+        args.templateAddress,
+      );
+      if (shapeError) {
+        return fail(
+          `The event instruction is not in the shape the wallet reads: ${shapeError} Nothing was sent.`,
+        );
+      }
+      if (args.saleStartEpoch > args.saleEndEpoch) {
+        return fail("The sale window is backwards: it starts after it ends. Nothing was sent.");
+      }
+      if (args.saleEndEpoch > args.eventEpoch) {
+        return fail("The sale must end by the event. Nothing was sent.");
+      }
+      if (args.refundDeadlineEpoch > args.eventEpoch) {
+        return fail("The refund deadline must be by the event. Nothing was sent.");
+      }
+      const base = "https://ootle-indexer-a.tari.com";
+      const timedFetch = async (url: string): Promise<Response> => {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 10000);
+        try {
+          return await fetch(url, {
+            signal: ctrl.signal,
+            headers: { accept: "application/json" },
+          });
+        } finally {
+          clearTimeout(timer);
+        }
+      };
+      let currentEpoch: number | null = null;
+      try {
+        const res = await timedFetch(`${base}/info`);
+        if (!res.ok) {
+          return fail(
+            `The Esmeralda indexer answered ${res.status} when Doorlist's server asked for the current epoch, so the event was not checked. Try again in a moment.`,
+          );
+        }
+        const j = (await res.json()) as Record<string, unknown>;
+        if (typeof j.current_epoch !== "number") {
+          return fail(
+            "The Esmeralda indexer answered without a current epoch, so the sale window could not be checked. Nothing was sent.",
+          );
+        }
+        currentEpoch = j.current_epoch;
+      } catch {
+        return fail(
+          "Doorlist's server could not reach the Esmeralda indexer, so the event was not checked. The indexer may be down, or the server's network may be blocked. Try again in a moment.",
+        );
+      }
+      if (currentEpoch > args.saleEndEpoch) {
+        return fail(
+          `Esmeralda is already at epoch ${currentEpoch}, past this demo event's sale end at epoch ${args.saleEndEpoch}, so the template would refuse it. Nothing was sent.`,
+          currentEpoch,
+        );
+      }
+      if (currentEpoch < args.saleStartEpoch) {
+        return fail(
+          `Esmeralda is at epoch ${currentEpoch}, before this demo event's sale start at epoch ${args.saleStartEpoch}. Nothing was sent.`,
+          currentEpoch,
+        );
+      }
+      try {
+        // The indexer takes the bare 64-hex template address, not
+        // the template_ prefixed form.
+        const res = await timedFetch(
+          `${base}/templates/${encodeURIComponent(args.templateAddress.replace(/^template_/, ""))}`,
+        );
+        if (!res.ok) {
+          return fail(
+            `The Doorlist template ${args.templateAddress} was not found on the Esmeralda indexer (it answered ${res.status}), so the event was not checked. Nothing was sent.`,
+            currentEpoch,
+          );
+        }
+      } catch {
+        return fail(
+          "Doorlist's server could not reach the Esmeralda indexer while checking the template. Nothing was sent.",
+          currentEpoch,
+        );
+      }
+      try {
+        const res = await timedFetch(
+          `${base}/substates/${encodeURIComponent(args.accountComponent)}?local_search_only=false&include_proof=false`,
+        );
+        if (!res.ok) {
+          return fail(
+            `The connected account ${args.accountComponent} was not found on the Esmeralda indexer (it answered ${res.status}), so the event was not checked. Reconnect the wallet on Esmeralda and try again. Nothing was sent.`,
+            currentEpoch,
+          );
+        }
+      } catch {
+        return fail(
+          "Doorlist's server could not reach the Esmeralda indexer while checking the connected account. Nothing was sent.",
+          currentEpoch,
+        );
+      }
+      return {
+        passed: true,
+        reason: "",
+        currentEpoch,
+        checkedAt,
+      };
     },
   },
 
