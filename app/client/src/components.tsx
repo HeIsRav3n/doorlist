@@ -132,11 +132,10 @@ export function SoonStylePicker() {
     preference in local storage, never a data row.
 
     He never covers content at rest, in two parts. Every
-    scrollable screen reserves his full standing height as bottom
-    padding (the dl-main-clear and dl-gate-clear rules in
-    theme.css, sized from the tallest of his artworks), so the end
-    of every page is a clear place where he stands full size with
-    the last card completely above his head. And everywhere else,
+    scrollable screen reserves the bottom nav plus his 54px peek
+    as bottom padding (the dl-main-clear and dl-gate-clear rules in
+    theme.css), so the end of every page sits just above his peek
+    with no big empty gap. And everywhere else,
     when the page settles he checks the place his full size would
     take (see zoneBlocked below): if a card, a picture or a line
     of words would sit underneath him there, he stays at his peek

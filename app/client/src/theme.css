@@ -567,52 +567,25 @@
   .dl-soon-size { transition: none; }
 }
 /* Reserved clear space for Soon at the foot of every scrollable
-   screen. He stands fixed at the bottom left, so without this the
-   last card on a page can never scroll out from underneath him: at
-   rest he sat over the Tari Ootle indexers card on Discover and hid
-   its Esmeralda row and Checked line. The bottom padding below is
-   his full standing height plus the gap between his feet and the
-   screen edge plus a 24px breathing gap, so when a page is scrolled
-   to its end the last card, line of text or button rests completely
-   above his head, on phones, tablets and desktop alike. His height
-   is his width times the tallest of his three artworks (the glossy
-   portrait, 1850 / 1120), so the space is right whichever style a
-   member picks: 174px wide stands 288px tall, 118px stands 195px,
-   104px stands 172px. While the page moves he still tucks to his
-   small peek on his own, and at rest he only stands where his
-   place is clear of painted content (the zoneBlocked check in
-   components.tsx): this reserved foot is the one place on every
-   screen that is always clear, so it is where he comes back to. */
+   screen. He stands fixed at the bottom left, his feet 4.25rem
+   above the screen bottom on signed in screens, and he steps down
+   to his 54px peek (about 80px tall) whenever content would sit
+   underneath him (the zoneBlocked check in components.tsx), and
+   while the page scrolls. So the reserve only needs to clear the
+   bottom nav (about 60px) plus his peek (about 80px) plus a
+   breathing gap, not his full standing height: 168px total. The
+   old full-height reserve (380px desktop, 287px mobile) left a
+   huge empty gap at the foot of every tab. */
 /* The signed in screens: his feet sit 4.25rem above the screen
    bottom, clear of the bottom nav. */
 .dl-main-clear {
-  padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 380px);
-}
-@media (max-width: 640px) {
-  .dl-main-clear {
-    padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 287px);
-  }
-}
-@media (max-width: 400px) {
-  .dl-main-clear {
-    padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 264px);
-  }
+  padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 168px);
 }
 /* The signed out welcome gate has no bottom nav, so his feet sit
-   1rem above the screen bottom and the reserved space is shorter
-   by exactly that difference. */
+   1rem above the screen bottom. Same peek rule: 16px + 80px peek
+   + 16px gap. */
 .dl-gate-clear {
-  padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 328px);
-}
-@media (max-width: 640px) {
-  .dl-gate-clear {
-    padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 235px);
-  }
-}
-@media (max-width: 400px) {
-  .dl-gate-clear {
-    padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 212px);
-  }
+  padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 112px);
 }
 .dl-soon-figure {
   transform-style: preserve-3d;

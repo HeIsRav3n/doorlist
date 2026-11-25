@@ -204,9 +204,10 @@ export function App() {
         </div>
       </header>
 
-      {/* dl-main-clear reserves Soon's full standing height at the
-          foot of the page, so the last card on every tab can scroll
-          completely clear of him at rest. */}
+      {/* dl-main-clear reserves just the bottom nav plus Soon's
+          54px peek at the foot of the page, so the last card ends
+          close to the nav with no big empty gap. Soon tucks to his
+          peek whenever content would sit under him. */}
       <main key={tab} className="dl-view dl-main-clear mx-auto w-full max-w-5xl px-4 sm:px-6 lg:px-8 xl:max-w-6xl">
         {tab === "discover" && (
           <Discover
@@ -1582,7 +1583,11 @@ function AccountPanel({
 
 function PoweredByTari({ className = "" }: { className?: string }) {
   return (
-    <p
+    <a
+      href="https://x.com/tari"
+      target="_blank"
+      rel="noreferrer"
+      aria-label="Powered by Tari — Tari on X"
       className={`flex items-center justify-center gap-1.5 text-xs font-semibold text-[var(--dim)] ${className}`}
     >
       <svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true">
@@ -1594,7 +1599,7 @@ function PoweredByTari({ className = "" }: { className?: string }) {
         />
       </svg>
       Powered by Tari
-    </p>
+    </a>
   );
 }
 
@@ -1840,7 +1845,7 @@ function IndexerStatusStrip() {
                   : "var(--accent)",
             }}
           />
-          Tari Ootle indexers, live
+          Live indexers
         </p>
         <button
           type="button"
@@ -1857,8 +1862,8 @@ function IndexerStatusStrip() {
       )}
       {statusQ.isError && (
         <p className="mt-2 text-sm text-[var(--dim)]">
-          The status check did not come back. The board below still works;
-          tap Refresh to try the indexers again.
+          The status check did not come back. Tap Refresh to try the
+          indexers again.
         </p>
       )}
       {nets.length > 0 && (
@@ -2027,7 +2032,6 @@ function Discover({
           ),
         )}
       </div>
-      <IndexerStatusStrip />
 
       {loading && <p className="mt-8 text-center text-sm text-[var(--dim)]">Loading the board…</p>}
 
@@ -7241,35 +7245,67 @@ function ProfileSheet({
               </p>
             )}
           </div>
+          {error && <p className="text-sm font-medium text-[var(--accent)]">{error}</p>}
+          <button
+            type="button"
+            aria-label="Save your profile"
+            disabled={save.isPending}
+            onClick={() => {
+              if (!displayName.trim()) {
+                setError("Your profile needs a nickname. A pseudonym is fine.");
+                return;
+              }
+              if (style === "upload" && !uploadPhoto && !profile?.avatarImageUrl) {
+                setError("Pick your photo first. Tap Choose a photo above, check the preview, then save.");
+                return;
+              }
+              save.mutate();
+            }}
+            className="w-full rounded-full py-3 text-base font-bold"
+            style={{ background: "var(--accent)", color: "#fff" }}
+          >
+            {save.isPending ? "Saving…" : "Save profile"}
+          </button>
           <div className="dl-zoom rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-4">
             <p className="font-display text-base font-bold">Account &amp; wallet</p>
-            <p className="mt-1 text-sm text-[var(--dim)]">
-              Signed in as @{profile?.handle}. Members show in the Friends tab.
-            </p>
             <WalletConnectPanel profile={profile} onGuide={onGuide} />
             {authMsg && <p className="mt-2 text-sm font-medium" role="status">{authMsg}</p>}
-            <div className="mt-3 border-t border-[var(--border)] pt-3">
-              <button
-                type="button"
-                aria-label="Log out of Doorlist on this device"
-                disabled={signOut.isPending}
-                onClick={() => signOut.mutate()}
-                className="dl-press rounded-full border border-[var(--border)] px-4 py-2 text-sm font-bold"
-              >
-                {signOut.isPending ? "Logging out…" : "Log out"}
-              </button>
-            </div>
           </div>
           <div className="dl-zoom rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-4">
             <p className="text-sm font-bold">Soon, your door host</p>
             <p className="mt-1 text-sm leading-relaxed text-[var(--dim)]">
-              Soon stands in the bottom left corner on every screen.
-              Tap Soon to make him small or big, and tap the blue
-              gem on his belly for his welcome words.
+              Soon, the real portrait, stands in the bottom left corner.
+              Tap him to make him small or big, tap the blue gem for his
+              welcome words.
             </p>
-            <div className="mt-3">
-              <SoonStylePicker />
-            </div>
+          </div>
+          <div className="dl-zoom rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-4">
+            <p className="text-sm font-bold">Privacy: you choose where you show up</p>
+            <label className="mt-2 flex min-h-11 cursor-pointer items-center justify-between gap-3 text-sm">
+              Show my pin on the map for events I am going to
+              <input type="checkbox" aria-label="Show my pin on the map" checked={showOnMap} onChange={(e) => setShowOnMap(e.target.checked)} className="h-5 w-5" />
+            </label>
+            <label className="flex min-h-11 cursor-pointer items-center justify-between gap-3 border-t border-[var(--border)] text-sm">
+              Appear in event chats under my display name
+              <input type="checkbox" aria-label="Appear in event chats" checked={showInChat} onChange={(e) => setShowInChat(e.target.checked)} className="h-5 w-5" />
+            </label>
+            <p className="mt-1 text-xs text-[var(--dim)]">
+              Either way, buying a ticket never puts you on any list. Only
+              these switches do.
+            </p>
+          </div>
+          <IndexerStatusStrip />
+          <div className="dl-zoom rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-4">
+            <p className="text-sm font-bold">Log out</p>
+            <button
+              type="button"
+              aria-label="Log out of Doorlist on this device"
+              disabled={signOut.isPending}
+              onClick={() => signOut.mutate()}
+              className="dl-press mt-3 rounded-full border border-[var(--border)] px-4 py-2 text-sm font-bold"
+            >
+              {signOut.isPending ? "Logging out…" : "Log out"}
+            </button>
           </div>
           <div className="dl-zoom rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-4">
             <p className="text-sm font-bold">Delete your account</p>
@@ -7321,42 +7357,6 @@ function ProfileSheet({
               </p>
             )}
           </div>
-          <div className="dl-zoom rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-4">
-            <p className="text-sm font-bold">Privacy: you choose where you show up</p>
-            <label className="mt-2 flex min-h-11 cursor-pointer items-center justify-between gap-3 text-sm">
-              Show my pin on the map for events I am going to
-              <input type="checkbox" aria-label="Show my pin on the map" checked={showOnMap} onChange={(e) => setShowOnMap(e.target.checked)} className="h-5 w-5" />
-            </label>
-            <label className="flex min-h-11 cursor-pointer items-center justify-between gap-3 border-t border-[var(--border)] text-sm">
-              Appear in event chats under my display name
-              <input type="checkbox" aria-label="Appear in event chats" checked={showInChat} onChange={(e) => setShowInChat(e.target.checked)} className="h-5 w-5" />
-            </label>
-            <p className="mt-1 text-xs text-[var(--dim)]">
-              Either way, buying a ticket never puts you on any list. Only
-              these switches do.
-            </p>
-          </div>
-          {error && <p className="text-sm font-medium text-[var(--accent)]">{error}</p>}
-          <button
-            type="button"
-            aria-label="Save your profile"
-            disabled={save.isPending}
-            onClick={() => {
-              if (!displayName.trim()) {
-                setError("Your profile needs a nickname. A pseudonym is fine.");
-                return;
-              }
-              if (style === "upload" && !uploadPhoto && !profile?.avatarImageUrl) {
-                setError("Pick your photo first. Tap Choose a photo above, check the preview, then save.");
-                return;
-              }
-              save.mutate();
-            }}
-            className="w-full rounded-full py-3 text-base font-bold"
-            style={{ background: "var(--accent)", color: "#fff" }}
-          >
-            {save.isPending ? "Saving…" : "Save profile"}
-          </button>
           <PoweredByTari className="pt-2" />
         </div>
       </div>

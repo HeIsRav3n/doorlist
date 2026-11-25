@@ -1,5 +1,14 @@
 # Doorlist on Vercel — build status (2026-11-24)
 
+## Bottom space, Powered by Tari link, indexer strip to Settings (2026-11-24 ~21:30 CST)
+
+- Bottom reserve cut: `.dl-main-clear` was safe-area + 380px desktop / 287px mobile / 264px small (Soon's full standing height); now safe-area + 168px everywhere (bottom nav ~60px + Soon peek ~80px + gap), `.dl-gate-clear` 328/235/212px -> safe-area + 112px. Soon already tucks to his 54px peek when content would sit under him (zoneBlocked) and while scrolling, so the full-height reserve was pure empty space. Verified locally on a throwaway DB copy: main padding-bottom 168px at 390px and 1440px, overflowX 0 on Discover/Tickets/Map/Friends/Live/Organiser, Powered by Tari link bottom gap 168px when scrolled to the foot.
+- "Powered by Tari" is now a link: `https://x.com/tari` (Tari's official X, @tari), target _blank, same look.
+- IndexerStatusStrip removed from Discover; it now lives in Settings (ProfileSheet) as "Live indexers", same two-short-lines-per-card style, Refresh + checked time, no extra explainer. Its Discover-only error copy ("The board below still works") is now neutral.
+- Settings (ProfileSheet) reordered: Avatar studio (nickname, handle, avatar, frame, Save profile) -> Account & wallet -> Soon, one short line, real portrait only (picker removed from Settings) -> Privacy -> Live indexers -> Log out -> Delete account last. Removed the duplicate "Signed in as @handle" line. Every control kept: save, wallet connect/disconnect, Soon tap, privacy toggles, log out, two-step delete.
+- Tests 43/43 pass, typecheck clean, build passes.
+- NOTE: Netlify free plan is out of credits (300/300 used, production deploys paused) — this push will be Skipped on Netlify until credits reset or the plan is upgraded. The Muse artifact build is the one that goes live now.
+
 ## updateEvent action — fix Rooftop Sessions venue and capacity (2026-11-24 ~17:17 CST)
 
 New server action `updateEvent` (Netlify port `server/actions-ported.ts`, Muse app `server/src/actions.ts`): updates an event's venue fields and capacity before any tickets are sold; refuses when the event does not exist or when non-refunded tickets exist. Used to fix event 2, Rooftop Sessions Vol. 1: venue "Chicago Isle, Vegas" / "3354, City Of Lights, Las Vegas" (made up) replaced with the real Skyfall Rooftop Bar & Lounge, W Las Vegas, 3940 S Las Vegas Blvd, Las Vegas, NV 89119, lat 36.09314, lng -115.17762, entrance "64th floor, Skyfall Rooftop Bar & Lounge", venue partner W Las Vegas, capacity 130 -> 30 to match the 30 General tickets. Event 1 (demo) untouched. Tests: 38/38 pass (35 + 3 new updateEvent tests: updates when nothing sold, refuses when sold, refuses when missing), typecheck clean, build passes.
