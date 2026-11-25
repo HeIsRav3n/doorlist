@@ -38,6 +38,7 @@ import {
 mapsDirectionsUrl,
 mapsSearchUrl,
 } from "./map_helpers.mjs";
+import { decodeQrImageData, getBarcodeDetector } from "./qr-scan";
 import type { PlaceRef } from "./components";
 
 type EventT = ApiResponse<typeof api, "listEvents">["events"][number];
@@ -5852,18 +5853,7 @@ function OrganiserEvent({ ev }: { ev: EventT }) {
   const startScanner = async () => {
     setScanNote("");
     setDoorError("");
-    const BD = (
-      window as unknown as {
-        BarcodeDetector?: new (opts?: {
-          formats?: string[];
-        }) => {
-          detect: (
-            source: HTMLVideoElement,
-          ) => Promise<{ rawValue?: string }[]>;
-        };
-      }
-    ).BarcodeDetector;
-    if (!BD || !navigator.mediaDevices?.getUserMedia) {
+    if (!navigator.mediaDevices?.getUserMedia) {
       setScanNote(
         "This browser cannot scan with the camera. Type or paste the code printed under the QR instead. That checks the exact same ticket.",
       );
@@ -5883,19 +5873,37 @@ function OrganiserEvent({ ev }: { ev: EventT }) {
         }
         video.srcObject = stream;
         await video.play().catch(() => {});
-        const detector = new BD({ formats: ["qr_code"] });
+        // Fast path when the platform offers a BarcodeDetector; plain
+        // jsQR decoding of the video frames everywhere else, so the
+        // scan works on iPhone Chrome, iOS Safari and Firefox too.
+        const Detector = getBarcodeDetector();
+        const bd = Detector ? new Detector({ formats: ["qr_code"] }) : null;
+        const canvas = document.createElement("canvas");
+        const ctx = canvas.getContext("2d", { willReadFrequently: true });
+        const onRaw = (raw: string) => {
+          const scanned = ticketCodeFromQr(raw);
+          stopScanner();
+          setDoorCode(scanned);
+          setScanNote(`Scanned ticket ${scanned}. Checking it now.`);
+          checkIn.mutate(scanned);
+        };
         scanTimerRef.current = window.setInterval(async () => {
-          if (!videoRef.current || videoRef.current.readyState < 2) return;
+          const v = videoRef.current;
+          if (!v || v.readyState < 2) return;
           try {
-            const found = await detector.detect(videoRef.current);
-            const raw = found[0]?.rawValue;
-            if (raw) {
-              const scanned = ticketCodeFromQr(raw);
-              stopScanner();
-              setDoorCode(scanned);
-              setScanNote(`Scanned ticket ${scanned}. Checking it now.`);
-              checkIn.mutate(scanned);
+            if (bd) {
+              const found = await bd.detect(v);
+              const raw = found[0]?.rawValue;
+              if (raw) onRaw(raw);
+              return;
             }
+            if (!ctx || !v.videoWidth || !v.videoHeight) return;
+            if (canvas.width !== v.videoWidth) canvas.width = v.videoWidth;
+            if (canvas.height !== v.videoHeight) canvas.height = v.videoHeight;
+            ctx.drawImage(v, 0, 0, canvas.width, canvas.height);
+            const frame = ctx.getImageData(0, 0, canvas.width, canvas.height);
+            const raw = decodeQrImageData(frame.data, frame.width, frame.height);
+            if (raw) onRaw(raw);
           } catch {
             /* a frame that will not decode is normal; keep scanning */
           }
