@@ -1,5 +1,49 @@
 # Doorlist on Vercel — build status (2026-11-24)
 
+## Render free — entry point added (2026-11-25 ~04:40 CST)
+
+Netlify is out of credits (300/300, reset Dec 24, 2026 — after the Dec 1
+Tari deadline) and Vercel is Overdue $40 with only $1.45 of $20 credit
+left, so Render free is the $0 route to get new code live. Code prep
+only — no Render account/service created yet.
+
+- New `server/render-server.ts`: plain Node http server, no new
+  dependencies. Serves dist/ as static files with SPA fallback to
+  /index.html, POST /api/actions via the same shared dispatch as the
+  Netlify function, GET /healthz returns { ok: true } without touching
+  the DB, listens on $PORT / 0.0.0.0. No dispatch, schema, migration
+  or email logic changed.
+- New `render.yaml` (app root): one free web service, region ohio,
+  build `npm install && npm run migrate && npm run seed && npm run
+  build && npm run build:server`, start `node dist-server/render-server.mjs`,
+  healthCheckPath /healthz. Env vars are sync: false placeholders
+  only — no values in the repo: TURSO_DATABASE_URL, TURSO_AUTH_TOKEN,
+  BREVO_API_KEY, EMAIL_IMAGE_BASE_URL; EMAIL_FROM is
+  officialdoorlist@gmail.com. Gmail SMTP will NOT work on Render
+  (ports 25/465/587 blocked); Brevo over HTTPS is first in the
+  provider order, so email codes keep working.
+- New `build:server` script in package.json: esbuild bundle of the
+  server to dist-server/render-server.mjs, with @libsql/client,
+  @vercel/blob, nodemailer and resend external (resolved from
+  node_modules at runtime, same as the Netlify function).
+- Netlify function and netlify.toml untouched. Client api.ts unchanged
+  — it already posts to the relative /api/actions path, which the
+  Render server serves too.
+- Verified locally against a throwaway copy of the local DB (live
+  Turso untouched): tests 43/43, typecheck clean, client build
+  passes, server bundle builds (901.8 kB). Staging server on port
+  4179: GET /healthz { ok: true }, GET / serves the login-gate HTML,
+  POST getHealth { accounts 0, events 1, tickets 0, referenceEvents
+  15, indexerOk true, 0.56.0, epoch 39423 }, POST listEvents returns
+  the demo event, /discover 200 (SPA fallback), /logo-email.png 200.
+- Still needed (browser step): Render account sign-up via GitHub,
+  create the web service from HeIsRav3n/doorlist (branch main, root
+  directory app), set the env vars above. EMAIL_IMAGE_BASE_URL must
+  be the Render service URL once it exists, or Brevo emails keep
+  pointing logo/Soon images at the Netlify site. The Brevo v3 key
+  value was only shown once at creation — if it cannot be retrieved
+  from Netlify, create a new v3 key in Brevo.
+
 ## Bottom space, Powered by Tari link, indexer strip to Settings (2026-11-24 ~21:30 CST)
 
 - Bottom reserve cut: `.dl-main-clear` was safe-area + 380px desktop / 287px mobile / 264px small (Soon's full standing height); now safe-area + 168px everywhere (bottom nav ~60px + Soon peek ~80px + gap), `.dl-gate-clear` 328/235/212px -> safe-area + 112px. Soon already tucks to his 54px peek when content would sit under him (zoneBlocked) and while scrolling, so the full-height reserve was pure empty space. Verified locally on a throwaway DB copy: main padding-bottom 168px at 390px and 1440px, overflowX 0 on Discover/Tickets/Map/Friends/Live/Organiser, Powered by Tari link bottom gap 168px when scrolled to the foot.

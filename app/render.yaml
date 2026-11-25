@@ -1,0 +1,61 @@
+# Render Blueprint for Doorlist — the free $0 route off Netlify.
+#
+# Netlify is out of credits (300/300 used, reset Dec 24, 2026 — after the
+# Dec 1 Tari deadline), so this is the host that gets new code live.
+# Render free web service: Node, 512 MB, 750 instance hours/month,
+# sleeps after 15 min idle (~1 min wake — warm it before the Nov 29 demo).
+#
+# How to use it (nothing here deploys on its own):
+#   1. In the Render dashboard: New > Web Service > Build and deploy from
+#      a Git repository > HeIsRav3n/doorlist, branch main, Root Directory
+#      `app` (this file lives at app/render.yaml, so Render finds it when
+#      the root directory is app — or use "New > Blueprint" and point it
+#      at the repo; the blueprint below is the same definition).
+#   2. Set the env vars below in the Render dashboard (values, not in
+#      this file — never commit a secret). Copy TURSO_DATABASE_URL and
+#      TURSO_AUTH_TOKEN from the Turso dashboard (database `doorlist`,
+#      org heisrav3n) or from the Netlify site settings; BREVO_API_KEY is
+#      the Brevo v3 API key named `doorlist` (created Nov 24, 2026 — the
+#      value was only shown once, so if it cannot be retrieved from
+#      Netlify, create a new v3 key in Brevo and use that); EMAIL_FROM is
+#      officialdoorlist@gmail.com; EMAIL_IMAGE_BASE_URL must be the
+#      Render service URL once it exists (e.g.
+#      https://doorlist.onrender.com) so the logo/Soon in Brevo emails
+#      point at the live host.
+#   3. Deploy. Render runs the build command (migrate + seed against
+#      Turso, then the Vite build and the server bundle), then starts
+#      the Node server on $PORT.
+#
+# Notes:
+# - Gmail SMTP will NOT work on Render: Render blocks outbound SMTP
+#   ports 25/465/587. Brevo (HTTPS API) is the email path, and it is
+#   first in the provider order, so email codes keep working.
+# - The Netlify function and netlify.toml are untouched — Render is an
+#   addition, not a replacement in code. The client still posts to the
+#   same relative /api/actions path.
+# - Turso stays the database. Without TURSO_* the server falls back to
+#   the local file doorlist.db, which on Render is per-instance and
+#   ephemeral — do not run without Turso set.
+
+services:
+  - type: web
+    name: doorlist
+    runtime: node
+    plan: free
+    region: ohio
+    buildCommand: npm install && npm run migrate && npm run seed && npm run build && npm run build:server
+    startCommand: node dist-server/render-server.mjs
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: TURSO_DATABASE_URL
+        sync: false
+      - key: TURSO_AUTH_TOKEN
+        sync: false
+      - key: BREVO_API_KEY
+        sync: false
+      - key: EMAIL_FROM
+        value: officialdoorlist@gmail.com
+      - key: EMAIL_IMAGE_BASE_URL
+        sync: false

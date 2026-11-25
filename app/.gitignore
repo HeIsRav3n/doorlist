@@ -1,6 +1,7 @@
 # Dependencies and build output
 node_modules/
 dist/
+dist-server/
 # Local dev database (use Turso on Vercel; see .env.example)
 server/doorlist.db
 server/doorlist.db-shm

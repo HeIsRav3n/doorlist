@@ -35,6 +35,7 @@
   "private": true,
   "scripts": {
     "build": "vite build",
+    "build:server": "esbuild server/render-server.ts --bundle --platform=node --format=esm --outfile=dist-server/render-server.mjs --external:@libsql/client --external:@vercel/blob --external:nodemailer --external:resend",
     "embed-email-assets": "node scripts/embed-email-assets.mjs",
     "prebuild": "node scripts/restore-assets.mjs && node scripts/embed-email-assets.mjs",
     "pretest": "node scripts/restore-assets.mjs && node scripts/embed-email-assets.mjs",
