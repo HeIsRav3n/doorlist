@@ -217,10 +217,10 @@ export function App() {
         </div>
       </header>
 
-      {/* dl-main-clear reserves just the bottom nav plus Soon's
-          54px peek at the foot of the page, so the last card ends
-          close to the nav with no big empty gap. Soon tucks to his
-          peek whenever content would sit under him. */}
+      {/* dl-main-clear is a flex column at least a viewport tall,
+          and Powered by Tari carries mt-auto, so on a short page
+          it sits at the foot just above the nav instead of
+          floating in the middle of a tall empty gap. */}
       <main key={tab} className="dl-view dl-main-clear mx-auto w-full max-w-5xl px-4 sm:px-6 lg:px-8 xl:max-w-6xl">
         {tab === "discover" && (
           <Discover
@@ -263,7 +263,7 @@ export function App() {
         {tab === "organiser" && (
           <OrganiserTab events={events} profile={profile} />
         )}
-        <PoweredByTari className="mt-10" />
+        <PoweredByTari className="mt-auto pt-6" />
       </main>
 
       {/* Bottom nav */}

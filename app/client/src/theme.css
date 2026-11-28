@@ -637,15 +637,24 @@ input, select, textarea {
    above the screen bottom on signed in screens, and he steps down
    to his 54px peek (about 80px tall) whenever content would sit
    underneath him (the zoneBlocked check in components.tsx), and
-   while the page scrolls. So the reserve only needs to clear the
-   bottom nav (about 60px) plus his peek (about 80px) plus a
-   breathing gap, not his full standing height: 168px total. The
-   old full-height reserve (380px desktop, 287px mobile) left a
-   huge empty gap at the foot of every tab. */
+   while the page scrolls. The old 168px reserve (bottom nav
+   ~60px + Soon peek ~80px + gap) left a huge empty gap at the
+   foot of every tab, because Powered by Tari sits centred, far
+   from Soon's left corner, and the last card ends well above his
+   peek once the footer is pushed to the foot of the page. The
+   reserve now clears only the bottom nav plus a small gap:
+   96px total. The main is a flex column at least a viewport
+   tall, and Powered by Tari carries mt-auto, so on a short page
+   it sits at the foot just above the nav instead of floating
+   in the middle of a tall empty gap, and on a long page it
+   follows the last card by 24px. */
 /* The signed in screens: his feet sit 4.25rem above the screen
    bottom, clear of the bottom nav. */
 .dl-main-clear {
-  padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 168px);
+  display: flex;
+  flex-direction: column;
+  min-height: calc(100dvh - 132px);
+  padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 96px);
 }
 /* The signed out welcome gate has no bottom nav, so his feet sit
    1rem above the screen bottom. Same peek rule: 16px + 80px peek
