@@ -1,3 +1,22 @@
+## Foot spacing fix 2026-11-27 (web port only)
+
+The Discover foot showed a huge empty gap above the bottom nav:
+Powered by Tari floated in the middle of it. Cause: the main
+reserved 168px below the footer (nav + Soon peek + gap) and, on
+a short page, the page ended there while the fixed nav sat at
+the viewport bottom, so the gap was the reserve plus the
+unfilled viewport. Fix, client/src/theme.css + App.tsx +
+components.tsx comment only: .dl-main-clear is now a flex
+column, min-height calc(100dvh - 132px), padding-bottom
+safe-area + 96px (nav ~60px + small gap; Powered by Tari sits
+centred, far from Soon's left corner, and the last card ends
+above his peek once the footer and its gap are counted);
+Powered by Tari is now mt-auto pt-6, so it sits at the foot
+just above the nav on a short page and 24px below the last
+card on a long one. No data, price, auth, on-chain, email or
+server change; no new visible words.
+- Tests 121/121 (120 + 1 new foot-spacing test), typecheck clean, build clean.
+
 ## UI polish pass 2026-11-27 (web port only)
 
 Refinement in Operate mode, impeccable + hallmark floor points only, no

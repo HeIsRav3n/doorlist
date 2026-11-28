@@ -91,6 +91,15 @@ describe("empty states", () => {
   });
 });
 
+describe("foot spacing", () => {
+  it("keeps the foot tight: a 96px reserve, a flex column main, and the footer pushed to the foot", () => {
+    expect(css).toMatch(
+      /\.dl-main-clear \{\s*display: flex;\s*flex-direction: column;\s*min-height: calc\(100dvh - 132px\);\s*padding-bottom: calc\(env\(safe-area-inset-bottom, 0px\) \+ 96px\);/,
+    );
+    expect(src).toContain('<PoweredByTari className="mt-auto pt-6" />');
+  });
+});
+
 describe("live status figures", () => {
   it("sets epoch and version figures in tabular numerals", () => {
     expect(src).toContain("EPOCH");
