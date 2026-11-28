@@ -2056,7 +2056,7 @@ function Discover({
       {loading && <p className="mt-8 text-center text-sm text-[var(--dim)]">Loading the board…</p>}
 
       {!loading && shown.length === 0 && (
-        <div className="mt-6 dl-zoom rounded-3xl border border-dashed border-[var(--border)] bg-[var(--surface)] p-5 text-center">
+        <div className="dl-empty mt-6 text-center">
           <p className="font-display text-lg font-semibold">
             {category !== "all"
               ? `No ${CATEGORY_LABEL[category] ?? ""} events yet`
@@ -2111,7 +2111,7 @@ function Discover({
                   onOpen(ev.id);
                 }
               }}
-              className="flex h-full cursor-pointer flex-col overflow-hidden dl-zoom rounded-3xl border border-[var(--border)] bg-[var(--surface)] text-left shadow-sm"
+              className="dl-event-card flex h-full cursor-pointer flex-col overflow-hidden dl-zoom rounded-3xl border border-[var(--border)] bg-[var(--surface)] text-left shadow-sm"
             >
               <div className="relative shrink-0">
                 <img
@@ -2129,7 +2129,7 @@ function Discover({
                     <Chip tone="plum">{ev.status}</Chip>
                   )}
                 </span>
-                <span className="absolute right-3 bottom-3">
+                <span className="dl-num absolute right-3 bottom-3">
                   <Chip tone="lime">
                     {ev.sold} ticket{ev.sold === 1 ? "" : "s"} sold
                   </Chip>
@@ -2144,7 +2144,7 @@ function Discover({
                   {ev.timezone ? ` (${ev.timezone})` : ""} · {ev.venueName}
                   {ev.locality ? `, ${ev.locality}` : ""}
                 </p>
-                <p className="mt-auto pt-2 text-sm font-semibold">
+                <p className="dl-num mt-auto pt-2 text-sm font-semibold">
                   {from !== null
                     ? from === 0
                       ? "Free entry"
@@ -2323,15 +2323,15 @@ function LiveFeed() {
                 Details
               </summary>
               <div className="mt-3 grid grid-cols-2 gap-2">
-                <div className="rounded-2xl bg-[var(--surface)] p-3 text-center"><p className="text-[11px] font-bold tracking-wide text-[var(--dim)]">TARI NETWORK VERSION</p><p className="mt-1 text-sm font-bold">{feed.version || "—"}</p></div>
-                <div className="rounded-2xl bg-[var(--surface)] p-3 text-center"><p className="text-[11px] font-bold tracking-wide text-[var(--dim)]">EPOCH</p><p className="mt-1 text-sm font-bold">{feed.epoch ?? "—"}</p></div>
+                <div className="rounded-2xl bg-[var(--surface)] p-3 text-center"><p className="text-[11px] font-bold tracking-wide text-[var(--dim)]">TARI NETWORK VERSION</p><p className="dl-num mt-1 text-sm font-bold">{feed.version || "—"}</p></div>
+                <div className="rounded-2xl bg-[var(--surface)] p-3 text-center"><p className="text-[11px] font-bold tracking-wide text-[var(--dim)]">EPOCH</p><p className="dl-num mt-1 text-sm font-bold">{feed.epoch ?? "—"}</p></div>
               </div>
               <h4 className="mt-4 text-sm font-bold">Other apps on Tari</h4>
               <div className="mt-2 divide-y divide-[var(--border)]">
                 {feed.templates.slice(0, 3).map((t) => (
                   <div key={t.address} className="flex flex-col gap-0.5 py-2 min-[560px]:flex-row min-[560px]:items-baseline min-[560px]:justify-between min-[560px]:gap-3">
                     <p className="min-w-0 truncate text-sm font-semibold">{t.name}</p>
-                    <p className="font-mono text-[11px] break-all text-[var(--dim)] min-[560px]:shrink-0 min-[560px]:text-xs min-[560px]:break-normal">template_{shortAddr(t.address)} · epoch {t.epoch}</p>
+                    <p className="dl-num font-mono text-[11px] break-all text-[var(--dim)] min-[560px]:shrink-0 min-[560px]:text-xs min-[560px]:break-normal">template_{shortAddr(t.address)} · epoch {t.epoch}</p>
                   </div>
                 ))}
                 {feed.templates.length === 0 && <p className="py-2 text-sm text-[var(--dim)]">No apps returned right now.</p>}
@@ -2806,17 +2806,22 @@ function TicketTypeCard({
       <div className="flex items-start justify-between gap-3">
         <div>
           <p className="font-display text-lg font-semibold">{type.name}</p>
-          <p className="text-sm text-[var(--dim)]">
-            {left > 0 ? `${left} left` : "Sold out"} · {type.sold} sold
+          <span className="mt-2 inline-block">
+            <Chip tone="plum">
+              {left > 0 ? `${left} left` : "Sold out"}
+            </Chip>
+          </span>
+          <p className="dl-num mt-1 text-sm text-[var(--dim)]">
+            {type.sold} sold
           </p>
         </div>
         <div className="text-right">
           {walletEligible && !onChainBuy ? (
             <>
-              <p className="font-display text-xl font-bold">
+              <p className="dl-num font-display text-2xl font-bold">
                 {fmtTari(walletPrice)}
               </p>
-              <p className="text-xs text-[var(--dim)]">
+              <p className="dl-num text-xs text-[var(--dim)]">
                 <s>{fmtTari(type.priceTari)}</s> · wallet price
               </p>
               <span className="mt-1 inline-block">
@@ -2825,7 +2830,7 @@ function TicketTypeCard({
             </>
           ) : (
             <>
-              <p className="font-display text-xl font-bold">
+              <p className="dl-num font-display text-2xl font-bold">
                 {type.priceTari === 0 ? "Free" : fmtTari(type.priceTari)}
               </p>
               {type.priceTari > 0 && !onChainBuy && (
@@ -3503,7 +3508,7 @@ function Tickets({
       {view === "tickets" && (
         <>
           {active.length === 0 && (
-            <div className="mt-5 dl-zoom rounded-3xl border border-dashed border-[var(--border)] bg-[var(--surface)] p-5 text-center text-sm text-[var(--dim)]">
+            <div className="dl-empty mt-5 text-center text-sm text-[var(--dim)]">
               No tickets yet. Buy one from the board, claim one with a link, or
               finish a split buy and your ticket lands here with its QR.
             </div>
@@ -4157,7 +4162,7 @@ function PlayView() {
       )}
 
       <SectionTitle>Top holders by XP</SectionTitle>
-      <div className="dl-zoom rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-4">
+      <div className="dl-empty">
         {(g?.leaderboard ?? []).length === 0 ? (
           <p className="text-sm text-[var(--dim)]">
             Nobody has been checked in yet, so the board is empty. The
@@ -4260,7 +4265,7 @@ function TicketCard({ t }: { t: TicketT }) {
           <p className="mt-3 text-sm">
             Holder: <strong>{t.holderName}</strong>
           </p>
-          <p className="text-sm">
+          <p className="dl-num text-sm">
             Locked at purchase: <strong>{fmtTari(t.priceLockedTari)}</strong>
             {t.fiatLocked && (
               <span style={{ color: "var(--lav)" }}> (≈ {t.fiatLocked})</span>
@@ -4450,7 +4455,7 @@ function MapTab({
       </p>
 
       {events.length === 0 && (
-        <div className="mt-5 dl-zoom rounded-3xl border border-dashed border-[var(--border)] bg-[var(--surface)] p-5 text-center text-sm text-[var(--dim)]">
+        <div className="dl-empty mt-5 text-center text-sm text-[var(--dim)]">
           No events yet, so no pins. Create an event with a venue and it
           shows up here.
         </div>
@@ -4897,11 +4902,11 @@ function FriendsTab({
 
       <SectionTitle>Your people ({mates.length})</SectionTitle>
       {mates.length === 0 && (
-        <p className="text-sm text-[var(--dim)]">
+        <div className="dl-empty text-center text-sm text-[var(--dim)]">
           No friends yet. Add the people you go to events with, then you can
           mark who is going together, split ticket orders and chat on each
           event.
-        </p>
+        </div>
       )}
       <div className="space-y-2">
         {mates.map((f) => (
@@ -5894,7 +5899,7 @@ function TariTab() {
               </p>
             )}
             {templateAddress === DOORLIST_TEMPLATE_ADDRESS && (
-              <p className="text-[var(--dim)]">
+              <p className="dl-num text-[var(--dim)]">
                 Published at epoch {DOORLIST_PUBLISH_EPOCH} · fee{" "}
                 {DOORLIST_PUBLISH_FEE}
               </p>
@@ -5975,7 +5980,7 @@ function TariTab() {
               {n.ok && (
                 <details className="mt-2">
                   <summary className="cursor-pointer text-sm font-bold">Details</summary>
-                  <p className="mt-1 text-sm text-[var(--dim)]">Epoch {n.currentEpoch ?? "unknown"}</p>
+                  <p className="dl-num mt-1 text-sm text-[var(--dim)]">Epoch {n.currentEpoch ?? "unknown"}</p>
                 </details>
               )}
             </div>
@@ -6327,7 +6332,7 @@ function OrganiserEvent({ ev }: { ev: EventT }) {
               className="dl-zoom rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-3"
             >
               <p className="text-xs font-semibold text-[var(--dim)]">{label}</p>
-              <p className="font-display mt-1 text-lg font-bold">{value}</p>
+              <p className="dl-num font-display mt-1 text-lg font-bold">{value}</p>
             </div>
           ))}
         </div>
@@ -6545,7 +6550,7 @@ function OrganiserEvent({ ev }: { ev: EventT }) {
                   <p className="text-xs font-semibold text-[var(--dim)]">
                     {label}
                   </p>
-                  <p className="font-display mt-1 text-lg font-bold">{value}</p>
+                  <p className="dl-num font-display mt-1 text-lg font-bold">{value}</p>
                 </div>
               ))}
             </div>

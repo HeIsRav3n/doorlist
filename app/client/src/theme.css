@@ -98,6 +98,55 @@
   }
 }
 
+/* Browser surfaces: the parts no component draws still carry the
+   design, in the same plum and coral tokens. Keyboard focus gets a
+   coral ring, selected text sits on plum, the scrollbar is a thin
+   themed track, and the caret in every field is coral. */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+::selection {
+  background: var(--plum);
+  color: #f6f1e7;
+}
+html {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+input, select, textarea {
+  caret-color: var(--accent);
+}
+
+/* Tabular numerals: prices, epoch figures and ticket counts line up
+   instead of jittering as the digits change. */
+.dl-num {
+  font-variant-numeric: tabular-nums;
+}
+
+/* One empty state panel, used everywhere the board has nothing to
+   show yet. Same surface, border, radius and padding each time;
+   the words inside keep their own size and colour. */
+.dl-empty {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 24px;
+  padding: 20px;
+}
+
 /* Mini Soon beside an uploaded profile photo: he bobs gently in
    place, standing clear of the photo circle so neither overlaps the
    name beside it. All of it stops under reduced motion. */
@@ -231,6 +280,22 @@
    stays inside the page padding, so nothing overflows or clips. */
 .dl-zoom { transition: transform 0.28s cubic-bezier(0.2, 0.8, 0.2, 1); }
 .dl-zoom:active { transform: scale(1.02); }
+/* Desktop hover lift, event cards only, pointer fine only: the card
+   rises 2px on a soft shadow. Transform and shadow only, so the
+   layout never shifts. The tap zoom above is untouched; pressing a
+   hovered card keeps both the lift and the zoom. */
+@media (hover: hover) and (pointer: fine) {
+  .dl-event-card {
+    transition: transform 0.28s cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 0.28s cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+  .dl-event-card:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 12px 28px rgba(20, 15, 34, 0.16);
+  }
+  .dl-event-card:hover:active {
+    transform: translateY(-2px) scale(1.02);
+  }
+}
 .dl-nav-dot { transition: opacity 0.25s ease, transform 0.25s cubic-bezier(0.2, 0.8, 0.2, 1); }
 
 /* Glossy glass: standalone join buttons and the floating wallet guide
@@ -288,6 +353,7 @@
 @media (prefers-reduced-motion: reduce) {
   .dl-view, .dl-fade, .dl-sheet, .dl-stagger > *, .dl-live-dot { animation: none; }
   .dl-press, .dl-press:active, .dl-nav-dot, .dl-zoom, .dl-zoom:active { transition: none; transform: none; }
+  .dl-event-card, .dl-event-card:hover, .dl-event-card:hover:active { transition: none; transform: none; box-shadow: none; }
 }
 
 /* Animated logo, one 8s story loop in four beats:

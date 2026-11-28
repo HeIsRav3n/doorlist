@@ -1,3 +1,34 @@
+## UI polish pass 2026-11-27 (web port only)
+
+Refinement in Operate mode, impeccable + hallmark floor points only, no
+redesign. All in client/src/theme.css + App.tsx, plus new
+client/src/polish.test.ts (11 tests). No data, price, auth, on-chain,
+email or server change; no new visible words anywhere (the tickets
+left pill reuses the exact existing "X left" / "Sold out" strings).
+- Browser surfaces: :focus-visible coral ring with offset, ::selection
+  plum with cream text, thin themed scrollbar, caret-color coral on
+  inputs, .dl-num tabular numerals on prices, epoch/version figures,
+  ticket counts, sold counts and organiser stat/vault values.
+- Event cards only: desktop hover lift (pointer fine media query),
+  translateY(-2px) + soft 0 12px 28px shadow, transform and
+  box-shadow only; tap zoom (.dl-zoom) untouched, pressing a hovered
+  card keeps both; prefers-reduced-motion switches the lift off.
+- Buy ticket card: price text-xl -> text-2xl bold, tickets left is
+  now a plum Chip pill with cream text, sold count stays as dim text
+  below it. Buy button untouched, same label and place.
+- Empty states: one .dl-empty panel (surface, border, 24px radius,
+  20px padding) on Discover, Tickets, Friends (was a bare paragraph),
+  Map and the Top holders by XP board. Exact existing copy, no new
+  words, no icons.
+- Live: tabular numerals on epoch/version figures only; pulsing dots
+  and layman wording untouched.
+- Not changed: 8 second logo sequence, Soon, wordmark, motion timings,
+  colour tokens, layout grid, bottom nav.
+- Tests 120/120 (109 + 11 new), typecheck clean, build clean,
+  headless 390px and 1440px 0px horizontal overflow, no new console
+  errors (only the pre-existing sandbox proxy blocks for Fontshare
+  and the Tari connector).
+
 ## On-chain buy fix 2026-11-25
 
 User: "start fixing to be number 1" — the gap was 0 real on-chain
