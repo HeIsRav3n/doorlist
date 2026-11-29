@@ -100,6 +100,66 @@ describe("foot spacing", () => {
   });
 });
 
+describe("contrast and tap targets", () => {
+  it("reads accent and lime text at 4.5:1 in both themes, keeping the coral fill", () => {
+    // Light: #b3271a on #fffdf8 = 6.41:1, #4a6a00 on #fffdf8 = 6.16:1.
+    // Dark: #ff8a7a on #1e1833 = 7.43:1, lime text is #c6f24e there.
+    expect(css).toContain("--accent-text: #b3271a");
+    expect(css).toContain("--lime-text: #4a6a00");
+    expect(css).toContain("--accent-text: #ff8a7a");
+    expect(css).toContain("--lime-text: #c6f24e");
+    expect(css).toContain("--accent: #ff4d3d");
+    expect(src).toContain("text-[var(--accent-text)]");
+    expect(src).toContain('color: "var(--lime-text)"');
+  });
+
+  it("gives buttons, inputs and selects a 44px minimum height", () => {
+    expect(css).toContain("min-height: 2.75rem");
+  });
+
+  it("enlarges the Soon gem hit area without moving the visible gem", () => {
+    const comp = readFileSync(join(dir, "components.tsx"), "utf-8");
+    expect(comp).toContain('left: "32%", top: "55%", width: "36%", height: "20%"');
+  });
+});
+
+describe("pay and scan guards", () => {
+  it("times out wallet calls and lets the member cancel a payment", () => {
+    expect(src).toContain("pollTransactionRequest");
+    expect(src).toContain("The wallet did not answer in time");
+    expect(src).toContain("Cancel payment");
+    expect(src).toContain("cancelled: () => payCancelRef.current");
+    expect(src).toContain("Payment cancelled. Nothing was bought.");
+  });
+
+  it("routes the app ticket choice through the same single flight guard", () => {
+    expect(src).toContain("onSettled: () => buyGuardRef.current.finish()");
+    // The stop-and-ask button guards before issuing an app ticket.
+    expect(src).toContain("Same single flight guard as Buy ticket");
+  });
+
+  it("skips a QR tick while a decode is running and downscales the frame", () => {
+    expect(src).toContain("scanDecodingRef");
+    expect(src).toContain("if (scanDecodingRef.current) return;");
+    expect(src).toContain("Math.min(1, 640 / v.videoWidth)");
+  });
+
+  it("works the demo event window out from the live epoch, never hard coded", () => {
+    expect(src).toContain("saleEnd: saleStart + 110");
+    expect(src).toContain("refundDeadline: saleStart + 120");
+    expect(src).toContain("event: saleStart + 126");
+    expect(src).not.toContain("DEMO_SALE_END_EPOCH");
+    expect(src).not.toContain("DEMO_REFUND_DEADLINE_EPOCH");
+    // The created event's own start is kept only for the door mode line.
+    expect(src).toContain("DEMO_CREATED_EVENT_EPOCH = 13506");
+  });
+
+  it("never falls back to an unrelated balance for a ticket payment", () => {
+    expect(src).not.toContain("list.find((b) => b.kind === \"Stealth\") ??\n    list[0]");
+    expect(src).toContain("No TARI balance found in the connected wallet.");
+  });
+});
+
 describe("live status figures", () => {
   it("sets epoch and version figures in tabular numerals", () => {
     expect(src).toContain("EPOCH");

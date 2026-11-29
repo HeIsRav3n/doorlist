@@ -3,7 +3,7 @@
 // tests kept, only the runner import, the module path and the email
 // asset path changed.
 
-import { describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { readFileSync, statSync } from "node:fs";
 import {
   LOGO_EMAIL_PNG_BASE64,
@@ -535,6 +535,11 @@ describe("updateEvent", () => {
 // critical and high findings. These tests pin the behaviour so a
 // later change cannot silently reopen the holes.
 describe("security audit 2026-11-25", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
   async function freshDb() {
     const { createClient } = await import("@libsql/client");
     const { drizzle } = await import("drizzle-orm/libsql");
@@ -627,6 +632,46 @@ describe("security audit 2026-11-25", () => {
       quantity: 10,
     }).returning({ id: schema.ticketTypes.id });
     return { eventId, ticketTypeId: types[0].id as number };
+  }
+
+  async function seedOnChainConfig(db: any) {
+    const schema = await import("../schema");
+    await db.insert(schema.tariConfig).values({
+      id: 1,
+      network: "esmeralda",
+      templateAddress: "template_" + "f".repeat(64),
+      componentAddress: "component_" + "a".repeat(64),
+      tariPaymentAddress: "",
+      codeUrl: "",
+      appUrl: "",
+      description: "",
+      announcementUrl: "",
+      announcementPlatform: "none",
+      licence: "MIT",
+    });
+  }
+
+  // Stubs the Esmeralda indexer transaction result lookup the way
+  // dry-run.test.ts stubs the indexer: a 200 means the payment
+  // committed, anything else means it did not.
+  function stubTxResult(opts: {
+    ok?: boolean;
+    status?: number;
+    throwFetch?: boolean;
+  } = {}) {
+    const fetchMock = vi.fn(async (url: string) => {
+      if (!url.includes("/transactions/") || !url.includes("/result")) {
+        throw new Error(`unexpected fetch: ${url}`);
+      }
+      if (opts.throwFetch) throw new Error("fetch failed");
+      return {
+        ok: opts.ok ?? true,
+        status: opts.status ?? 200,
+        text: async () => "",
+      };
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    return fetchMock;
   }
 
   test("scrypt PIN hash: salted, slow, and verifies only the right PIN", async () => {
@@ -821,9 +866,139 @@ describe("security audit 2026-11-25", () => {
       announcementPlatform: "none",
       licence: "MIT",
     });
+    // Audit 2026-11-29 (item 10a): the buy now checks the payment id
+    // against the indexer, so the test stubs a confirmed payment.
+    stubTxResult();
     const onChain = await actions.buyTicket.handler(db, { ticketTypeId, holderName: "Audit Chain", buyerAccountId: member.id, txId: "tx_onchain_1", network: "esmeralda" }, ctx);
     expect(onChain.priceChargedTari).toBe(10);
     expect(onChain.discountTari).toBe(0);
     expect(onChain.walletDiscount).toBe(false);
+  });
+
+  test("on-chain buy issues the ticket only when the indexer confirms the payment", async () => {
+    const db = await freshDb();
+    const { actions } = await import("../actions-ported");
+    const schema = await import("../schema");
+    const { ticketTypeId } = await seedEventWithType(db);
+    await seedOnChainConfig(db);
+    const fetchMock = stubTxResult();
+    const bought = await actions.buyTicket.handler(db, { ticketTypeId, holderName: "Audit Chain", buyerAccountId: null, txId: "tx_live_payment_1", network: "esmeralda" }, baseCtx());
+    expect(bought.priceChargedTari).toBe(10);
+    expect(bought.txId).toBe("tx_live_payment_1");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(fetchMock.mock.calls[0]![0])).toContain(
+      "https://ootle-indexer-a.tari.com/transactions/tx_live_payment_1/result",
+    );
+    const tickets = await db.select().from(schema.tickets);
+    expect(tickets).toHaveLength(1);
+    expect(tickets[0]!.txId).toBe("tx_live_payment_1");
+  });
+
+  test("on-chain buy fails closed when the indexer has no such payment", async () => {
+    const db = await freshDb();
+    const { actions } = await import("../actions-ported");
+    const schema = await import("../schema");
+    const { ticketTypeId } = await seedEventWithType(db);
+    await seedOnChainConfig(db);
+    stubTxResult({ ok: false, status: 404 });
+    await expect(actions.buyTicket.handler(db, { ticketTypeId, holderName: "Audit Chain", buyerAccountId: null, txId: "tx_made_up_1", network: "esmeralda" }, baseCtx())).rejects.toThrow(
+      "could not be found on Tari",
+    );
+    expect(await db.select().from(schema.tickets)).toHaveLength(0);
+  });
+
+  test("on-chain buy fails closed when the indexer cannot be reached", async () => {
+    const db = await freshDb();
+    const { actions } = await import("../actions-ported");
+    const schema = await import("../schema");
+    const { ticketTypeId } = await seedEventWithType(db);
+    await seedOnChainConfig(db);
+    stubTxResult({ throwFetch: true });
+    await expect(actions.buyTicket.handler(db, { ticketTypeId, holderName: "Audit Chain", buyerAccountId: null, txId: "tx_live_payment_2", network: "esmeralda" }, baseCtx())).rejects.toThrow(
+      "could not reach Tari",
+    );
+    expect(await db.select().from(schema.tickets)).toHaveLength(0);
+  });
+
+  test("app tickets need no indexer check and still issue when the indexer is down", async () => {
+    const db = await freshDb();
+    const { actions } = await import("../actions-ported");
+    const schema = await import("../schema");
+    const { ticketTypeId } = await seedEventWithType(db);
+    const fetchMock = stubTxResult({ throwFetch: true });
+    const bought = await actions.buyTicket.handler(db, { ticketTypeId, holderName: "Audit App", buyerAccountId: null, txId: "", network: "" }, baseCtx());
+    expect(bought.priceChargedTari).toBe(10);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(await db.select().from(schema.tickets)).toHaveLength(1);
+  });
+
+  test("check-in never mints a second collectible for a ticket that already has one", async () => {
+    const db = await freshDb();
+    const { actions } = await import("../actions-ported");
+    const schema = await import("../schema");
+    const member = await signUpMember(db, "audit_collect", "audit-collect@example.com");
+    const { eventId } = await seedEventWithType(db);
+    const inserted = await db.insert(schema.tickets).values({
+      eventId,
+      ticketTypeId: 1,
+      code: "DLDOOR2",
+      holderName: "Audit Collect",
+      source: "buy",
+      priceLockedTari: 10,
+      status: "valid",
+      buyerAccountId: member.id,
+    }).returning({ id: schema.tickets.id });
+    const ticketId = inserted[0]!.id as number;
+    await db.insert(schema.collectibles).values({
+      ticketId,
+      eventId,
+      name: "Audit Demo · Proof of Attendance",
+    });
+    const ctx = ctxFor(member.sessionToken);
+    const first = await actions.checkIn.handler(db, { eventId, ticketCode: "DLDOOR2", offline: false }, ctx);
+    expect(first.result).toBe("valid");
+    expect(first.collectibleMinted).toBe(false);
+    expect(await db.select().from(schema.collectibles)).toHaveLength(1);
+    const tickets = await db.select().from(schema.tickets);
+    expect(tickets[0]!.status).toBe("checked_in");
+  });
+
+  test("offline check-in refuses an unknown code and queues nothing", async () => {
+    const db = await freshDb();
+    const { actions } = await import("../actions-ported");
+    const schema = await import("../schema");
+    const member = await signUpMember(db, "audit_offline", "audit-offline@example.com");
+    const { eventId } = await seedEventWithType(db);
+    const ctx = ctxFor(member.sessionToken);
+    await expect(actions.checkIn.handler(db, { eventId, ticketCode: "DLNOPE1", offline: true }, ctx)).rejects.toThrow(
+      "could not find a ticket",
+    );
+    expect(await db.select().from(schema.offlineQueue)).toHaveLength(0);
+  });
+
+  test("offline check-in queues a real ticket code and leaves the ticket valid", async () => {
+    const db = await freshDb();
+    const { actions } = await import("../actions-ported");
+    const schema = await import("../schema");
+    const member = await signUpMember(db, "audit_offline2", "audit-offline2@example.com");
+    const { eventId } = await seedEventWithType(db);
+    await db.insert(schema.tickets).values({
+      eventId,
+      ticketTypeId: 1,
+      code: "DLDOOR3",
+      holderName: "Audit Offline",
+      source: "buy",
+      priceLockedTari: 10,
+      status: "valid",
+      buyerAccountId: member.id,
+    });
+    const ctx = ctxFor(member.sessionToken);
+    const queued = await actions.checkIn.handler(db, { eventId, ticketCode: "dldoor3", offline: true }, ctx);
+    expect(queued.result).toBe("queued");
+    const queue = await db.select().from(schema.offlineQueue);
+    expect(queue).toHaveLength(1);
+    expect(queue[0]!.ticketCode).toBe("DLDOOR3");
+    const tickets = await db.select().from(schema.tickets);
+    expect(tickets[0]!.status).toBe("valid");
   });
 });

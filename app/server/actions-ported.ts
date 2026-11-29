@@ -1179,6 +1179,45 @@ export function validateCreateEventInstruction(
   return null;
 }
 
+// Audit 2026-11-29 (item 10a): a wallet payment id used to be taken on
+// trust, so any made up string marked a ticket "Paid on Tari". A buy
+// that carries a wallet payment id for an event that lives on Tari now
+// checks the id against the Tari indexer first, using the same lookup
+// pattern and timeout style as lookupTransaction: the result endpoint
+// answers only for a transaction that committed. Anything else fails
+// closed and no ticket is issued.
+async function verifyOnChainPayment(
+  txId: string,
+  network: string,
+): Promise<void> {
+  const base =
+    network === "mainnet"
+      ? "https://indexer-a.ootle.tari.com"
+      : "https://ootle-indexer-a.tari.com";
+  let res: Response;
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 9000);
+    try {
+      res = await fetch(
+        `${base}/transactions/${encodeURIComponent(txId)}/result?include_proof=false`,
+        { signal: ctrl.signal, headers: { accept: "application/json" } },
+      );
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    throw new Error(
+      "We could not reach Tari to check that payment just now, so no ticket was issued. Please try again in a moment.",
+    );
+  }
+  if (!res.ok) {
+    throw new Error(
+      "That payment could not be found on Tari, so no ticket was issued. Please check the payment went through in your wallet and try again.",
+    );
+  }
+}
+
 export const actions = {
   getProfile: {
     description: "Returns the user's Doorlist profile and avatar settings.",
@@ -1562,6 +1601,17 @@ export const actions = {
         priceCharged = type.priceTari;
         discount = 0;
         walletDiscount = false;
+      }
+      // Audit 2026-11-29 (item 10a): only a buy for an event that lives
+      // on Tari and carries a wallet payment id is checked, and the
+      // check runs before anything is issued. App tickets (no payment
+      // id, or no event on Tari) keep working exactly as before, with
+      // no indexer call.
+      if (onChainEvent) {
+        await verifyOnChainPayment(
+          args.txId,
+          cfgRows[0]?.network ?? "esmeralda",
+        );
       }
       const ticketCode = code("DL");
       // Audit 2026-11-25: the sold-out check and the insert used to be
@@ -2104,15 +2154,6 @@ export const actions = {
     }> {
       await requireSessionProfile(db, ctx); // Audit 2026-11-25: signed in members only.
       const clean = args.ticketCode.trim().toUpperCase();
-      if (args.offline) {
-        await db.insert(schema.offlineQueue).values({
-          eventId: args.eventId,
-          ticketCode: clean,
-          result: "queued",
-        });
-        ctx.invalidateQueries();
-        return { result: "queued", holderName: "", collectibleMinted: false };
-      }
       const rows = await db
         .select()
         .from(schema.tickets)
@@ -2123,6 +2164,24 @@ export const actions = {
           ),
         );
       const t = rows[0];
+      if (args.offline) {
+        // Audit 2026-11-29 (item 10c): an offline scan used to queue
+        // any code without checking it, so a mistyped code sat in the
+        // queue until sync and only then came back invalid. A code
+        // with no ticket behind it is refused now, before queueing.
+        if (!t || t.status === "refunded") {
+          throw new Error(
+            "We could not find a ticket with that code for this event, so nothing was queued. Please check the code and try again.",
+          );
+        }
+        await db.insert(schema.offlineQueue).values({
+          eventId: args.eventId,
+          ticketCode: clean,
+          result: "queued",
+        });
+        ctx.invalidateQueries();
+        return { result: "queued", holderName: "", collectibleMinted: false };
+      }
       if (!t || t.status === "refunded") {
         return { result: "invalid", holderName: "", collectibleMinted: false };
       }
@@ -2136,34 +2195,57 @@ export const actions = {
       // Audit 2026-11-25: the status update is conditional on the
       // ticket still being valid, so two simultaneous scans of one
       // code cannot both succeed and mint two collectibles.
-      const updated = await db
-        .update(schema.tickets)
-        .set({ status: "checked_in", checkedInAt: new Date() })
-        .where(
-          and(eq(schema.tickets.id, t.id), eq(schema.tickets.status, "valid")),
-        )
-        .returning({ id: schema.tickets.id });
-      if (updated.length === 0) {
+      // Audit 2026-11-29 (item 10b): the conditional update and the
+      // collectible insert used to be two separate statements, so a
+      // crash between them could leave a ticket checked in with no
+      // collectible, or a retry could mint a second one. They now run
+      // in one transaction, and the insert also guards on an existing
+      // collectible for the ticket, so a collectible minted before
+      // this fix is never duplicated.
+      const outcome = await db.transaction(async (tx) => {
+        const updated = await tx
+          .update(schema.tickets)
+          .set({ status: "checked_in", checkedInAt: new Date() })
+          .where(
+            and(
+              eq(schema.tickets.id, t.id),
+              eq(schema.tickets.status, "valid"),
+            ),
+          )
+          .returning({ id: schema.tickets.id });
+        if (updated.length === 0) {
+          return { checkedIn: false, minted: false };
+        }
+        const existing = await tx
+          .select()
+          .from(schema.collectibles)
+          .where(eq(schema.collectibles.ticketId, t.id));
+        if (existing.length > 0) {
+          return { checkedIn: true, minted: false };
+        }
+        const evs = await tx
+          .select()
+          .from(schema.events)
+          .where(eq(schema.events.id, args.eventId));
+        await tx.insert(schema.collectibles).values({
+          ticketId: t.id,
+          eventId: args.eventId,
+          name: `${evs[0]?.title ?? "Event"} · Proof of Attendance`,
+        });
+        return { checkedIn: true, minted: true };
+      });
+      if (!outcome.checkedIn) {
         return {
           result: "already_used",
           holderName: t.holderName,
           collectibleMinted: false,
         };
       }
-      const evs = await db
-        .select()
-        .from(schema.events)
-        .where(eq(schema.events.id, args.eventId));
-      await db.insert(schema.collectibles).values({
-        ticketId: t.id,
-        eventId: args.eventId,
-        name: `${evs[0]?.title ?? "Event"} · Proof of Attendance`,
-      });
       ctx.invalidateQueries();
       return {
         result: "valid",
         holderName: t.holderName,
-        collectibleMinted: true,
+        collectibleMinted: outcome.minted,
       };
     },
   },

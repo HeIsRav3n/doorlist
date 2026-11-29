@@ -80,4 +80,27 @@ describe("layman wording on Discover and Live", () => {
     const detailsCount = (src.match(/<summary[^>]*>\s*Details\s*<\/summary>/g) ?? []).length;
     expect(detailsCount).toBeGreaterThanOrEqual(3);
   });
+
+  it("the wallet discount upsell is hidden when the buy is on Tari", () => {
+    expect(src).toContain("!walletEligible && !onChainBuy && type.priceTari > 0");
+  });
+
+  it("the old jargon and hyphenated copy is gone from visible text", () => {
+    expect(src).not.toContain("On-chain check-in is not wired yet");
+    expect(src).not.toContain("Check in on chain");
+    expect(src).not.toContain("The Doorlist template is published on Esmeralda");
+    expect(src).not.toContain("only become on-chain NFTs");
+    expect(src).not.toContain("The wallet's dry run");
+    expect(src).not.toContain("The dry run did not pass");
+    expect(src).not.toContain("epoch {n.currentEpoch}");
+    expect(src).not.toContain("ticket proof instruction");
+    expect(src).toContain("Check in on Tari is not ready yet");
+    expect(src).toContain("step {n.currentEpoch}");
+    expect(src).toContain("Continue without the advance check");
+  });
+
+  it("the door checklist says one phone stays signed in at a time", () => {
+    expect(src).toContain("Only one phone stays signed in at a time");
+    expect(src).not.toContain("Anyone signed in as you on a second phone can scan tickets in.");
+  });
 });

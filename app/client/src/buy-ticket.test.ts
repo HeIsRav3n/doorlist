@@ -116,6 +116,20 @@ describe("buyOnChainOrFail", () => {
     });
   });
 
+  test("a cancelled on-chain payment issues no ticket, even if the wallet answers afterwards", async () => {
+    const issueTicket = vi.fn();
+    await expect(
+      buyOnChainOrFail({
+        amount: 10,
+        componentAddress: "component_" + "a".repeat(64),
+        payOnChain: async () => "tx_onchain_1",
+        issueTicket,
+        cancelled: () => true,
+      }),
+    ).rejects.toThrow("Payment cancelled");
+    expect(issueTicket).not.toHaveBeenCalled();
+  });
+
   test("a failed on-chain payment issues no ticket at all", async () => {
     const issueTicket = vi.fn();
     await expect(

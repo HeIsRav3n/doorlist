@@ -1,3 +1,71 @@
+## Upgrade review fixes 2026-11-29 (web port only)
+
+All ten items from the 2026-11-29 upgrade review, in the review's
+own order. No data, price, auth or template change; no new visible
+words except plain layman rewrites; no hyphens in new visible copy.
+1. Buy card: the 25% wallet upsell ("this ticket would cost 7.50")
+   is hidden when the buy is on Tari. The charge was already the
+   full 10 TARI; only the contradictory line is gone.
+2. Organiser checklist: the door hint now says only one phone stays
+   signed in at a time, a second sign in signs the first phone out,
+   so pick one door phone and sign it in last. Session behaviour
+   unchanged.
+3. Pay paths: one shared pollTransactionRequest (2s poll, 120s cap)
+   for payWithSapientWallet and runTransactionRequest; connect and
+   balance reads run under withTimeout (30s, 60s, 120s for the
+   approval). A Cancel payment button sets a flag and clears the
+   waiting state; buyOnChainOrFail checks the flag before issuing,
+   and the wallet transfer path checks it before buy.mutate, so a
+   cancelled or timed out payment never issues a ticket.
+4. The stop-and-ask app ticket button now goes through the same
+   BuyGuard as Buy ticket, and the guard releases on buy settle.
+   (Server idempotency key: skipped, it needs a migration. There
+   is no idempotency column on tickets and no key/value table to
+   store one in, so accepting a key without durable storage would
+   be fake idempotency. What it needs: an idempotency_key column
+   on tickets plus a drizzle migration, then accept an optional
+   idempotencyKey in buyTicket and return the existing ticket on
+   replay. The BuyGuard single flight is the mitigation in place.)
+5. QR scan: a tick is skipped while a decode is running, and the
+   frame is downscaled to 640px wide before jsQR decodes it.
+6. Contrast: new --accent-text (#b3271a light, #ff8a7a dark) and
+   --lime-text (#4a6a00 light, #c6f24e dark) tokens, all 4.5:1 or
+   better on their surfaces; text uses of accent/lime now use
+   them. The coral fill and white button text are unchanged.
+7. Tap targets: base min-height 2.25rem -> 2.75rem (44px) for
+   buttons, inputs and selects. Soon gem hit area enlarged to
+   36% by 20% of the figure, same centre, about 42 by 35px at
+   the 118px phone size; the visible gem does not move.
+8. Layman copy: Discover shows "step" not "epoch"; the Tickets
+   paragraph no longer mentions a template, Esmeralda, NFTs or a
+   component; door mode says check in on Tari is not ready yet
+   because it needs a ticket proof step that is not verified;
+   create event messages say "advance check" not "dry run".
+9. Hyphens: "on-chain" and "check-in" are gone from visible copy
+   (the demo event name is chain data and is untouched). The
+   permanently disabled check in button is removed; the honest
+   explainer stays.
+10. After-demo items, done now: (a) buyTicket verifies a tx id
+    against the Esmeralda indexer before marking a ticket paid
+    on Tari, failing closed when the indexer cannot be reached;
+    (b) check in collectible insert is in the same transaction
+    as the guarded update, or idempotent; (c) offline check in
+    validates the code exists before queueing; (d) on-chain buy
+    only falls back to a real TARI balance, never the first
+    balance in the list; (e) index.html no longer sets
+    user-scalable=no, so pinch zoom works; (f) see 9 above;
+    (g) the demo event window is worked out from the live
+    Esmeralda epoch at create time (sale end +110, refund +120,
+    event +126 steps), never hard coded. The already created
+    demo event (component saved, starts at epoch 13506) is
+    untouched.
+- Tests: 140/140 (client 72, server 68, including 7 new server
+  tests for txId verification, the collectible transaction and
+  offline validation, and 1 new client test for a cancelled
+  on-chain buy, plus source guards for contrast, tap targets,
+  the epoch window, the QR guard and the pay timeouts).
+  Typecheck clean, build clean.
+
 ## Foot spacing fix 2026-11-27 (web port only)
 
 The Discover foot showed a huge empty gap above the bottom nav:
