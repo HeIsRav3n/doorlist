@@ -211,10 +211,13 @@ export function SoonCorner({
   });
   // While the page is moving, Soon steps down to his small peek so
   // the words scrolling underneath him are never covered mid read.
-  // A tuck the member chose by tapping him always wins: this only
-  // ever shrinks him, and only while he is untucked with his welcome
-  // box closed. The size change rides the existing width
-  // transition, which reduced motion already switches off.
+  // On the welcome gate he steps away entirely instead (see
+  // hiddenNow below): even the peek covers the start of a label
+  // while a form scrolls. A tuck the member chose by tapping him
+  // always wins: this only ever shrinks him, and only while he is
+  // untucked with his welcome box closed. The size change rides
+  // the existing width transition, which reduced motion already
+  // switches off.
   const [scrollTucked, setScrollTucked] = useState(false);
   // At rest he also steps down whenever the place his full size
   // would take is not clear: if a card, a picture or a line of
@@ -347,14 +350,16 @@ export function SoonCorner({
   }, []);
 
   const peek = tucked || scrollTucked || (zoneTucked && !standOverride);
-  // On the gate, a blocked place at rest hides him outright: the
-  // peek would still cover the start of a label. While the page
-  // scrolls he keeps the usual peek, and a tap to stand him up or
-  // his own welcome box always wins over hiding.
+  // On the gate, a blocked place hides him outright, at rest and
+  // while the page scrolls: even the 54px peek still covers the
+  // start of a label, and while a form scrolls, lines of words
+  // slide underneath that peek. So while the page is moving he
+  // steps away entirely, and when the scroll settles the zone
+  // check decides again. A tap to stand him up or his own
+  // welcome box always wins over hiding.
   const hiddenNow =
     hideWhenBlocked &&
-    zoneTucked &&
-    !scrollTucked &&
+    (zoneTucked || scrollTucked) &&
     !tucked &&
     !bubbleOn &&
     !standOverride;

@@ -100,6 +100,20 @@ describe("foot spacing", () => {
   });
 });
 
+describe("soon corner", () => {
+  it("hides Soon outright on the gate while scrolling, not just at rest", () => {
+    const comp = readFileSync(join(dir, "components.tsx"), "utf-8");
+    // Even the 54px peek covers the start of a label while a join
+    // form scrolls, so on the gate a blocked place hides him while
+    // the page is moving too, until the scroll settles and the zone
+    // check runs again.
+    expect(comp).toMatch(
+      /const hiddenNow =[\s\S]*?hideWhenBlocked &&[\s\S]*?\(zoneTucked \|\| scrollTucked\) &&[\s\S]*?!tucked &&[\s\S]*?!bubbleOn &&[\s\S]*?!standOverride;/,
+    );
+    expect(comp).not.toMatch(/zoneTucked &&\s*!scrollTucked/);
+  });
+});
+
 describe("contrast and tap targets", () => {
   it("reads accent and lime text at 4.5:1 in both themes, keeping the coral fill", () => {
     // Light: #b3271a on #fffdf8 = 6.41:1, #4a6a00 on #fffdf8 = 6.16:1.
