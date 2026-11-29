@@ -215,4 +215,4 @@ Still to do:
 
 ## Licence
 
-MIT. See the licence header in the repo or the MIT licence text in the contest submission draft.
+MIT. See LICENSE.

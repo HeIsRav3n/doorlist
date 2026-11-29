@@ -1,12 +1,12 @@
 # Doorlist — Mainnet readiness checklist (Tari November Build Contest)
 
-Status: PREPARATION ONLY. Nothing in this file posts, submits, publishes, or burns anything.
-Last verified: 2026-11-25 ~08:36 CST / 14:36 UTC. Mainnet indexer live, version 0.56.0, epoch 39432.
-Esmeralda is done (template published, on-chain demo event created, component verified). Mainnet is the gap between Doorlist and #1: 12 November entries are live on mainnet; Doorlist is not.
+Status: SETTLED OUT 2026-11-29. Mainnet is NOT published and will not be before the deadline: the last safe burn morning passed Fri 28 Nov with no burn started and no mainnet funds verified anywhere. Nothing in this file posts, submits, publishes, or burns anything. Kept as a record and a restart guide only — do not act on it before the contest deadline.
+Last verified: 2026-11-29 15:25 UTC. Mainnet indexer live, version 0.57.0, epoch 39713; the Esmeralda template is still NOT on mainnet (404).
+Esmeralda is done (template published, on-chain demo event created, component verified, first on-chain sale done 2026-11-29, tx f9394969d1ecb8e70ece3c03d1d18c716c93b1cbd4521004616225c1886093a5). Mainnet was the gap between Doorlist and #1; it is settled out for this contest.
 
 ## Deadlines (fixed)
 
-- Demo: **Sun 29 Nov 2026, 2pm PST** (22:00 UTC) — "Doorlist Live Demo - First Door", online, 10 tickets at 10 TARI / 7.5 wallet.
+- Demo: **Sun 29 Nov 2026, 2pm PST** (22:00 UTC) — "Doorlist Live Demo - First Door", online, 10 tickets at 10 TARI on-chain (full face price; 7.5 TARI is the app-ticket wallet price only, never an on-chain price).
 - Submission deadline: **1 Dec 2026 00:00 UTC = Sun 30 Nov 2026, 4pm PST**. One reply to thread 520, after the announcement is published and the repo is public.
 - Burn claim time: **~26 hours** (~780 base-layer confirmations at ~2-minute blocks, thread 521 #18).
 - Publish fee: **~3–4 TARI** (Esmeralda cost 3,085,988 uT for the same 278,335-byte WASM), plus create_event and test-buy fees. Fund **20 XTM** to be safe (minimum ~5 XTM).
@@ -87,8 +87,8 @@ For comparison, Esmeralda runs ~59 min/epoch: the Esmeralda event epoch 13506 wa
 - [ ] Verify the component on the mainnet indexer (HTTP 200, state up, Doorlist functions in substate), then save it into tari_config.
 
 ### 7. Buy 1 ticket on mainnet — USER (app + Sapient) — BLOCKED (needs step 6)
-- [ ] With the wallet connected on mainnet, buy **1 ticket** on the demo event (7.5 TARI wallet price), approve in Sapient.
-- [ ] Record the **buy tx hash**. Verify on the mainnet indexer. This is the first real on-chain sale — the single biggest proof point after the mainnet publish.
+- [ ] With the wallet connected on mainnet, buy **1 ticket** on the demo event (full 10 TARI face price; on-chain buys never pay the 7.5 TARI app-ticket wallet price), approve in Sapient.
+- [ ] Record the **buy tx hash**. Verify on the mainnet indexer. This would be the first on-chain sale on mainnet — the first real on-chain sale anywhere already happened on Esmeralda 2026-11-29 (tx f9394969d1ecb8e70ece3c03d1d18c716c93b1cbd4521004616225c1886093a5, full 10 TARI, outcome Commit).
 - Note: on Esmeralda the same flow is already built (CBOR Literal instructions, commit 2dae176b; server pre-flight + continue-anyway, commit 20740955). The mainnet buy uses the same code path with the network switched.
 
 ### 8. Make the repo public — USER CLICK ONLY — OPEN
@@ -108,11 +108,11 @@ For comparison, Esmeralda runs ~59 min/epoch: the Esmeralda event epoch 13506 wa
 ## What is already done (Esmeralda + app — the #1 foundation)
 
 - [x] Template published on Esmeralda: template_f591690c285518baa387e7a92a0a606aeda279b932fa95fdf8cc4f6500fe2dee, tx 4b5a5e44135458ed0b1439280d99be9f32d9409a4e1024f9be700b2d6dc66029, fee 3,085,988 uT, epoch 13380.
-- [x] On-chain demo event on Esmeralda: component_8efa87085e3d61a468b5dc96ea79edfde7e0f3379dfbb859b0fba3bfe7e35cde, verified on indexer (HTTP 200, state up). Create-event tx hash UNKNOWN — do not invent.
-- [x] Live app on Render: https://doorlist-0zzy.onrender.com (commit 01db784, bundle index-Dk3f3LC-.js), Turso wired, Brevo email verified in a real inbox.
-- [x] Tests: web port 94/94, Muse app 63/63, template engine 18/18. Internal security audit done 2026-11-25 (app/SECURITY_AUDIT.md — internal, NOT third-party). UptimeRobot free monitoring, 5-min checks, both Up.
+- [x] On-chain demo event on Esmeralda: component_8efa87085e3d61a468b5dc96ea79edfde7e0f3379dfbb859b0fba3bfe7e35cde, verified on indexer (HTTP 200, state up). Create-event tx hash UNKNOWN — do not invent. SUPERSEDED 2026-11-29 by the fresh demo event component_30756c5a9314307b9ad3a916e879fe88197b69d31f90ca5a7d09d844671b87b1 (sale on the old event had ended, epoch 13490).
+- [x] Live app on Render: https://doorlist-0zzy.onrender.com (head 42bfafd2, bundle index-D658HqFh.js), Turso wired, Brevo email verified in a real inbox.
+- [x] Tests: web port 190/190, Muse app 76/76 client + 74/74 server, template engine 18/18. Internal security audit done 2026-11-25 (app/SECURITY_AUDIT.md — internal, NOT third-party). UptimeRobot free monitoring, 5-min checks, both Up.
 - [x] Layman pass done in both copies (Muse v48, Render commit 01db784): Discover and Live in plain words.
-- [ ] On-chain ticket sales: 0. 5 demo tickets sold are app records, not on-chain — do not present them as on-chain sales.
+- [x] On-chain ticket sales: 1 real on-chain sale on Esmeralda, 2026-11-29, tx f9394969d1ecb8e70ece3c03d1d18c716c93b1cbd4521004616225c1886093a5, full 10 TARI, door code DL3RYP1WZT, door scan Valid, collectible minted, checkedIn 1. The other 5 demo tickets sold are app records, not on-chain — do not present them as on-chain sales.
 
 ## What would still block #1 even with mainnet done
 
