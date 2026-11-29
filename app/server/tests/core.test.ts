@@ -1125,3 +1125,161 @@ describe("security audit 2026-11-25", () => {
     expect(tickets[0]!.status).toBe("valid");
   });
 });
+
+// Multi-session 2026-11-29 (migration 0017): a second sign in inserts
+// a sessions row instead of replacing the profile hash, so the door
+// phone and the member's own phone stay signed in at once. The legacy
+// profile hash is still accepted, so a device signed in before the
+// migration keeps working. A sessions row only works while the
+// shared profile row belongs to the same account.
+describe("multi-session 2026-11-29", () => {
+  async function freshDb() {
+    const { createClient } = await import("@libsql/client");
+    const { drizzle } = await import("drizzle-orm/libsql");
+    const { readdir, readFile } = await import("node:fs/promises");
+    const path = await import("node:path");
+    const { fileURLToPath } = await import("node:url");
+    const client = createClient({ url: "file::memory:" });
+    const db = drizzle(client, { schema: await import("../schema") });
+    const dir = path.join(
+      path.dirname(fileURLToPath(import.meta.url)),
+      "..",
+      "..",
+      "drizzle",
+    );
+    for (const file of (await readdir(dir)).filter((f) => f.endsWith(".sql")).sort()) {
+      const sql = await readFile(path.join(dir, file), "utf8");
+      const statements = sql.includes("--> statement-breakpoint")
+        ? sql.split("--> statement-breakpoint").map((s) => s.trim()).filter(Boolean)
+        : [sql.trim()];
+      for (const stmt of statements) await client.execute(stmt);
+    }
+    return db;
+  }
+
+  function baseCtx() {
+    return { blobs: {} as any, invalidateQueries: () => {}, viewer: null } as any;
+  }
+  function ctxFor(token: string | null) {
+    const ctx = baseCtx();
+    if (token) ctx.sessionTokenHash = hashSessionToken(token);
+    return ctx;
+  }
+
+  async function signUpMember(db: any, handle: string, email: string, pin = "2468") {
+    const schema = await import("../schema");
+    const { actions } = await import("../actions-ported");
+    await db.insert(schema.emailVerifications).values({
+      email,
+      codeHash: "test",
+      expiresAt: new Date(Date.now() + 10 * 60 * 1000),
+      verified: 1,
+      consumed: 0,
+      createdAt: new Date(),
+    });
+    const res = await actions.signUp.handler(db, {
+      displayName: handle,
+      handle,
+      email,
+      pin,
+      avatarStyle: "m-classic",
+      avatarGender: "male",
+      avatarHue: 0,
+      walletAddress: "",
+      deviceLabel: "This phone",
+      avatarImageDataBase64: "",
+      avatarImageMimeType: "",
+    }, baseCtx());
+    return res as { ok: true; id: number; memberCount: number; sessionToken: string };
+  }
+
+  async function signIn(db: any, handle: string, pin = "2468", deviceLabel = "This phone") {
+    const { actions } = await import("../actions-ported");
+    const res = await actions.signInByHandle.handler(db, { handle, pin, deviceLabel }, baseCtx());
+    return res as { ok: true; displayName: string; sessionToken: string };
+  }
+
+  test("two sign-ins for the same account both stay valid", async () => {
+    const db = await freshDb();
+    const { actions } = await import("../actions-ported");
+    const first = await signUpMember(db, "multi_one", "multi-one@example.com");
+    const door = await signIn(db, "multi_one", "2468", "Door phone");
+    const mine = await signIn(db, "multi_one", "2468", "This phone");
+    expect(door.sessionToken).not.toBe(mine.sessionToken);
+    expect(door.sessionToken).not.toBe(first.sessionToken);
+    for (const token of [first.sessionToken, door.sessionToken, mine.sessionToken]) {
+      const prof = await actions.getProfile.handler(db, {}, ctxFor(token));
+      expect(prof.profile?.handle).toBe("multi_one");
+    }
+    const listed = await actions.listMySessions.handler(db, {}, ctxFor(mine.sessionToken));
+    expect(listed.sessions).toHaveLength(3);
+    expect(listed.sessions.map((s: any) => s.deviceLabel).sort()).toEqual(
+      ["Door phone", "This phone", "This phone"],
+    );
+    expect(listed.sessions.filter((s: any) => s.current)).toHaveLength(1);
+  });
+
+  test("logging out one device leaves the other signed in", async () => {
+    const db = await freshDb();
+    const { actions } = await import("../actions-ported");
+    const first = await signUpMember(db, "multi_two", "multi-two@example.com");
+    const door = await signIn(db, "multi_two", "2468", "Door phone");
+    await actions.signOut.handler(db, {}, ctxFor(door.sessionToken));
+    const gone = await actions.getProfile.handler(db, {}, ctxFor(door.sessionToken));
+    expect(gone.profile).toBeNull();
+    const kept = await actions.getProfile.handler(db, {}, ctxFor(first.sessionToken));
+    expect(kept.profile?.handle).toBe("multi_two");
+    const listed = await actions.listMySessions.handler(db, {}, ctxFor(first.sessionToken));
+    expect(listed.sessions).toHaveLength(1);
+  });
+
+  test("a legacy profile-hash token still works with no sessions row", async () => {
+    const db = await freshDb();
+    const { actions } = await import("../actions-ported");
+    const schema = await import("../schema");
+    const member = await signUpMember(db, "multi_three", "multi-three@example.com");
+    // A device signed in before migration 0017 has only the legacy
+    // hash on the profile row: delete every sessions row and the
+    // token must still be accepted.
+    await db.delete(schema.sessions);
+    const prof = await actions.getProfile.handler(db, {}, ctxFor(member.sessionToken));
+    expect(prof.profile?.handle).toBe("multi_three");
+    const listed = await actions.listMySessions.handler(db, {}, ctxFor(member.sessionToken));
+    expect(listed.sessions).toHaveLength(0);
+  });
+
+  test("revoking one session kills only that token", async () => {
+    const db = await freshDb();
+    const { actions } = await import("../actions-ported");
+    const first = await signUpMember(db, "multi_four", "multi-four@example.com");
+    const door = await signIn(db, "multi_four", "2468", "Door phone");
+    const listed = await actions.listMySessions.handler(db, {}, ctxFor(first.sessionToken));
+    const doorRow = listed.sessions.find((s: any) => s.deviceLabel === "Door phone");
+    expect(doorRow).toBeDefined();
+    await actions.revokeSession.handler(db, { sessionId: doorRow!.id }, ctxFor(first.sessionToken));
+    const gone = await actions.getProfile.handler(db, {}, ctxFor(door.sessionToken));
+    expect(gone.profile).toBeNull();
+    const kept = await actions.getProfile.handler(db, {}, ctxFor(first.sessionToken));
+    expect(kept.profile?.handle).toBe("multi_four");
+    // Another member cannot revoke a session that is not theirs:
+    // the surviving session from the first member's sign up is
+    // still live, but revoking it as the second member is refused.
+    const other = await signUpMember(db, "multi_five", "multi-five@example.com");
+    const mine = await actions.listMySessions.handler(db, {}, ctxFor(other.sessionToken));
+    expect(mine.sessions).toHaveLength(1);
+    const firstRow = listed.sessions.find((s: any) => s.deviceLabel === "This phone");
+    expect(firstRow).toBeDefined();
+    await expect(
+      actions.revokeSession.handler(db, { sessionId: firstRow!.id }, ctxFor(other.sessionToken)),
+    ).rejects.toThrow("not found");
+  });
+
+  test("a session stops working once the profile row belongs to another member", async () => {
+    const db = await freshDb();
+    const { actions } = await import("../actions-ported");
+    const one = await signUpMember(db, "multi_six", "multi-six@example.com");
+    await signUpMember(db, "multi_seven", "multi-seven@example.com");
+    const gone = await actions.getProfile.handler(db, {}, ctxFor(one.sessionToken));
+    expect(gone.profile).toBeNull();
+  });
+});

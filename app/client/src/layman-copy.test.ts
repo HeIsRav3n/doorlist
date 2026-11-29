@@ -99,8 +99,11 @@ describe("layman wording on Discover and Live", () => {
     expect(src).toContain("Continue without the advance check");
   });
 
-  it("the door checklist says one phone stays signed in at a time", () => {
-    expect(src).toContain("Only one phone stays signed in at a time");
+  it("the door checklist says both phones stay signed in now", () => {
+    expect(src).toContain(
+      "Your door phone and your own phone can both stay signed in now. Sign the door phone in once and it stays signed in.",
+    );
+    expect(src).not.toContain("Only one phone stays signed in at a time");
     expect(src).not.toContain("Anyone signed in as you on a second phone can scan tickets in.");
   });
 });

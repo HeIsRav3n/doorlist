@@ -1,3 +1,49 @@
+## Multi-session sign in 2026-11-29 (web port only)
+
+The door phone and the member's own phone can both stay signed in
+now. Before this, a second sign in replaced the single hash on the
+profile row and signed the first device out.
+- Migration 0017_add_sessions_table.sql: new sessions table (id
+  TEXT primary key, account_id INTEGER, token_hash TEXT UNIQUE,
+  device_label TEXT, created_at / last_seen_at). Only the SHA-256
+  of each random token is stored, never the token itself.
+  Migration verified on the local dev database copy (sessions
+  table and sessions_account_id_idx present, all 17 migrations
+  recorded); live Turso was never touched from here, Render's
+  build runs migrate on deploy.
+- Sign in / sign up (signInByHandle, signInWithWallet, signUp,
+  signUpWithWallet) now insert a sessions row as well as writing
+  the legacy profile hash, and take an optional deviceLabel
+  ("This phone" from the client, a plain label, never a
+  fingerprint). requireSessionProfile and getProfile accept a
+  token that matches EITHER the legacy profile hash OR a sessions
+  row whose account matches the profile row's account, so a device
+  signed in before this deploy stays signed in until it signs in
+  again. The account check keeps the old property that a token
+  stops working once the shared profile row belongs to another
+  member.
+- Sign out deletes only this device's sessions row and clears the
+  legacy hash only when it matches that device's token, so other
+  devices stay signed in and the profile row is no longer deleted
+  on sign out. Revoking a session does the same legacy-hash clear
+  when the revoked device was the last to sign in. deleteAccount
+  deletes all sessions for the account.
+- New actions listMySessions and revokeSession, and a "Signed in
+  devices" section in Settings (ProfileSheet) listing each device
+  with its label, sign in date, a "This device" mark and a per
+  device Sign out button. A device signed in before this change
+  has no row, so the list says so plainly until it signs in again.
+- Door checklist hint now reads: "Your door phone and your own
+  phone can both stay signed in now. Sign the door phone in once
+  and it stays signed in."
+- Tests 158/158 (147 + 5 new server multi-session tests + 6 new
+  client sessions tests, plus the stale layman-copy door-hint test
+  updated to the new wording), typecheck clean, build clean. The
+  revoke test caught a real flaw while it was being written: a
+  revoked token that was also the legacy hash stayed valid through
+  the fallback, so revokeSession now clears the legacy hash when
+  it matches the revoked token.
+
 ## buyTicket idempotency key 2026-11-29 (web port only)
 
 Real idempotency, not a flag: the client makes one UUID per buy
