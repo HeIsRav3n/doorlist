@@ -1,3 +1,27 @@
+## Vitest upgrade + DB error mapping 2026-11-29 (web port only)
+
+Two audit follow-ups, the last open ones.
+- Vitest 3.2.0 -> 5.1.2 (dev-only, `npm install -D vitest@5.1.2`,
+  package.json and package-lock.json updated). No test file needed
+  any change for the new version: the full suite passes as-is.
+- Database errors no longer reach a member verbatim: new
+  server/errors.ts (`isDatabaseError`, `toMemberError`) recognises
+  a Libsql/Drizzle error by its SQLITE_ code, Libsql/Drizzle name,
+  or message markers (UNIQUE / FOREIGN KEY / no such table or
+  column / syntax error) anywhere in the error cause chain, and
+  the dispatch catch in server/dispatch.ts now returns the single
+  plain line "Something went wrong. Try again." for it, logging
+  the real error server-side with console.error. Validation
+  errors and the plain-worded handler errors keep their existing
+  messages — only DB errors are mapped. Dispatch is the single
+  place action errors are returned, so the mapping covers every
+  action on every host.
+- Tests 168/168 (158 + 10 new in server/tests/errors.test.ts:
+  stubbed LibsqlError, a real Drizzle error from an in-memory
+  database, a Drizzle-wrapped cause chain, missing table/column,
+  validation errors untouched, dispatch validation and unknown
+  action paths), typecheck clean, build clean.
+
 ## Multi-session sign in 2026-11-29 (web port only)
 
 The door phone and the member's own phone can both stay signed in
