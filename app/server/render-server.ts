@@ -59,6 +59,9 @@ const SECURITY_HEADERS: Record<string, string> = {
   "X-Frame-Options": "SAMEORIGIN",
   "Referrer-Policy": "strict-origin-when-cross-origin",
   "Permissions-Policy": "camera=(self), microphone=(), geolocation=(self)",
+  // Deep scan 2026-11-29: HSTS. Render terminates TLS and is the
+  // permanent host, so pin HTTPS for a year.
+  "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
 };
 
 function sendJson(res: ServerResponse, status: number, payload: unknown) {
@@ -66,6 +69,8 @@ function sendJson(res: ServerResponse, status: number, payload: unknown) {
   res.writeHead(status, {
     "Content-Type": "application/json",
     "Content-Length": Buffer.byteLength(body),
+    // Deep scan 2026-11-29: API responses must never be cached.
+    "Cache-Control": "no-store",
     ...SECURITY_HEADERS,
   });
   res.end(body);

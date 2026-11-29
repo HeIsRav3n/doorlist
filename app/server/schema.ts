@@ -10,6 +10,7 @@ import {
   text,
   uniqueIndex,
 } from "drizzle-orm/sqlite-core";
+import { sql } from "drizzle-orm";
 
 const ts = (name: string) =>
   integer(name, { mode: "timestamp_ms" })
@@ -63,6 +64,8 @@ export const profiles = sqliteTable("profiles", {
 // signed in at the same time. Only the SHA-256 of the random token
 // is stored, never the token itself. deviceLabel is a plain label
 // the client sends ("This phone"); it is never a fingerprint.
+// expiresAt (migration 0021) is 30 days after sign-in; a NULL expiry
+// on a pre-migration row reads as createdAt + 30 days.
 export const sessions = sqliteTable(
   "sessions",
   {
@@ -72,8 +75,27 @@ export const sessions = sqliteTable(
     deviceLabel: text("device_label").notNull().default(""),
     createdAt: ts("created_at"),
     lastSeenAt: ts("last_seen_at"),
+    expiresAt: integer("expires_at", { mode: "timestamp_ms" }),
   },
   (t) => [index("sessions_account_id_idx").on(t.accountId)],
+);
+
+// Server-issued wallet-ownership challenges (migration 0019, security
+// fix chain 2026-11-29, C1/C2). One row per challenge, deleted when the
+// proof is verified, so a challenge is single use. Expires in 10 minutes.
+export const walletChallenges = sqliteTable(
+  "wallet_challenges",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    walletAddress: text("wallet_address").notNull(),
+    challenge: text("challenge").notNull(),
+    expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+    createdAt: ts("created_at"),
+  },
+  (t) => [
+    index("wallet_challenges_address_idx").on(t.walletAddress),
+    uniqueIndex("wallet_challenges_challenge_unique").on(t.challenge),
+  ],
 );
 
 export const events = sqliteTable("events", {
@@ -117,6 +139,13 @@ export const events = sqliteTable("events", {
   status: text("status", { enum: ["live", "settled", "cancelled"] })
     .notNull()
     .default("live"),
+  // Member account that created the event (migration 0020, H2). NULL
+  // for events created before the column existed.
+  createdByAccountId: integer("created_by_account_id"),
+  // On-chain component for this event (migration 0020, C5). Empty for
+  // app-only events. buyTicket refuses app-record tickets for an event
+  // whose component is set.
+  componentAddress: text("component_address").notNull().default(""),
   createdAt: ts("created_at"),
 });
 
@@ -163,7 +192,15 @@ export const tickets = sqliteTable("tickets", {
   idempotencyKey: text("idempotency_key"),
   createdAt: ts("created_at"),
   checkedInAt: integer("checked_in_at", { mode: "timestamp_ms" }),
-}, (t) => [uniqueIndex("tickets_idempotency_key_unique").on(t.idempotencyKey)]);
+}, (t) => [
+  uniqueIndex("tickets_idempotency_key_unique").on(t.idempotencyKey),
+  // One on-chain buy transaction backs exactly one ticket (migration
+  // 0021, H1). Partial: "" is an app ticket with no tx, and many "" rows
+  // must stay legal.
+  uniqueIndex("tickets_tx_id_unique")
+    .on(t.txId)
+    .where(sql`tx_id <> ''`),
+]);
 
 export const claimLinks = sqliteTable("claim_links", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -211,6 +248,9 @@ export const going = sqliteTable("going", {
   eventId: integer("event_id").notNull(),
   friendId: integer("friend_id"),
   isSelf: integer("is_self").notNull().default(0),
+  // Member account this self-going row belongs to (migration 0021, M8),
+  // so deleteAccount can scope its delete to the caller. NULL on old rows.
+  accountId: integer("account_id"),
   createdAt: ts("created_at"),
 });
 
@@ -279,6 +319,21 @@ export const splitShares = sqliteTable("split_shares", {
   payerName: text("payer_name").notNull(),
   amountTari: real("amount_tari").notNull(),
   paid: integer("paid").notNull().default(0),
+  // Member account that paid this share (migration 0023, C4), so the
+  // ticket minted for the share is owned by its payer.
+  paidByAccountId: integer("paid_by_account_id"),
+  createdAt: ts("created_at"),
+});
+
+// Server-issued buy intents (migration 0023, M2). One unguessable
+// reference per buy intent (ticket type + buyer + price), valid 24
+// hours. buyTicket only accepts a reference issued here.
+export const buyIntents = sqliteTable("buy_intents", {
+  key: text("key").primaryKey(),
+  ticketTypeId: integer("ticket_type_id").notNull(),
+  buyerAccountId: integer("buyer_account_id"),
+  priceTari: real("price_tari").notNull(),
+  expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
   createdAt: ts("created_at"),
 });
 
@@ -308,37 +363,53 @@ export const offlineQueue = sqliteTable("offline_queue", {
   syncedAt: integer("synced_at", { mode: "timestamp_ms" }),
 });
 
-export const accounts = sqliteTable("accounts", {
-  id: integer("id").primaryKey({ autoIncrement: true }),
-  displayName: text("display_name").notNull().default(""),
-  handle: text("handle").notNull().default(""),
-  email: text("email").notNull().default(""),
-  avatarStyle: text("avatar_style", {
-    enum: [
-      "upload",
-      "m-classic",
-      "m-waves",
-      "m-cap",
-      "m-locs",
-      "f-bob",
-      "f-curls",
-      "f-ponytail",
-      "f-braids",
-    ],
-  })
-    .notNull()
-    .default("m-classic"),
-  avatarGender: text("avatar_gender", { enum: ["male", "female"] })
-    .notNull()
-    .default("male"),
-  avatarHue: integer("avatar_hue").notNull().default(265),
-  avatarImageKey: text("avatar_image_key").notNull().default(""),
-  walletAddress: text("wallet_address").notNull().default(""),
-  walletConnected: integer("wallet_connected").notNull().default(0),
-  walletNetwork: text("wallet_network").notNull().default(""),
-  signInPinHash: text("sign_in_pin_hash").notNull().default(""),
-  createdAt: ts("created_at"),
-});
+export const accounts = sqliteTable(
+  "accounts",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    displayName: text("display_name").notNull().default(""),
+    handle: text("handle").notNull().default(""),
+    email: text("email").notNull().default(""),
+    avatarStyle: text("avatar_style", {
+      enum: [
+        "upload",
+        "m-classic",
+        "m-waves",
+        "m-cap",
+        "m-locs",
+        "f-bob",
+        "f-curls",
+        "f-ponytail",
+        "f-braids",
+      ],
+    })
+      .notNull()
+      .default("m-classic"),
+    avatarGender: text("avatar_gender", { enum: ["male", "female"] })
+      .notNull()
+      .default("male"),
+    avatarHue: integer("avatar_hue").notNull().default(265),
+    avatarImageKey: text("avatar_image_key").notNull().default(""),
+    walletAddress: text("wallet_address").notNull().default(""),
+    walletConnected: integer("wallet_connected").notNull().default(0),
+    walletNetwork: text("wallet_network").notNull().default(""),
+    signInPinHash: text("sign_in_pin_hash").notNull().default(""),
+    // Organiser/admin role (migration 0020, H2). 'member' by default;
+    // 'admin' is the founding organiser account. No self-promotion path.
+    role: text("role", { enum: ["member", "admin"] })
+      .notNull()
+      .default("member"),
+    createdAt: ts("created_at"),
+  },
+  (t) => [
+    uniqueIndex("accounts_handle_unique").on(t.handle),
+    // Partial (migration 0021, M9): wallet accounts carry no email, so
+    // empty emails must not collide; real emails stay unique.
+    uniqueIndex("accounts_email_unique")
+      .on(t.email)
+      .where(sql`email <> ''`),
+  ],
+);
 
 export const emailVerifications = sqliteTable("email_verifications", {
   id: integer("id").primaryKey({ autoIncrement: true }),

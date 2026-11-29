@@ -5,8 +5,16 @@
 // hashes or users. Every row comes from a UI action.
 
 import { z } from "zod";
-import { createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
-import { and, asc, desc, eq } from "drizzle-orm";
+import {
+  createHash,
+  createHmac,
+  randomBytes,
+  scrypt as scryptCallback,
+  scryptSync,
+  timingSafeEqual,
+} from "node:crypto";
+import { promisify } from "node:util";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import * as schema from "./schema";
 import { Resend } from "resend";
@@ -16,6 +24,13 @@ import {
   SOON_EMAIL_PNG_BASE64,
 } from "./email-assets";
 import type { ActionContext, Db } from "./context";
+import {
+  isValidOotleAddress,
+  verifyWalletOwnershipProof,
+} from "./wallet-proof";
+import { verifyBuyTransaction } from "./tari-result";
+
+const scryptAsync = promisify(scryptCallback);
 
 // The action registry: plain entries, no space-sdk wrapper. The Vercel
 // entrypoint (api/actions.ts) validates `input` with zod, calls
@@ -31,10 +46,30 @@ export type ActionEntry = {
 };
 export type ActionRegistry = Record<string, ActionEntry>;
 
+// Door and claim codes. Security fix chain 2026-11-29 (M1): these used
+// to come from Math.random (predictable, ~41 bits). They now come from
+// crypto.randomBytes: 6 bytes -> 10 base32 characters (48 bits of
+// entropy), upper-case, no padding. The shape stays prefix + letters and
+// digits, so existing QR codes and the 40-char input limits still fit.
 function code(prefix: string): string {
-  const rand = () =>
-    Math.random().toString(36).slice(2, 6).toUpperCase().padEnd(4, "0");
-  return `${prefix}${rand()}${rand()}`;
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  const bytes = randomBytes(6);
+  let out = "";
+  let acc = 0;
+  let bits = 0;
+  for (const b of bytes) {
+    acc = (acc << 8) | b;
+    bits += 8;
+    while (bits >= 5) {
+      bits -= 5;
+      out += alphabet[(acc >> bits) & 31];
+      // Drop the consumed bits so acc never grows past 32 bits
+      // (JS >> is a 32-bit operation).
+      acc &= (1 << bits) - 1;
+    }
+  }
+  if (bits > 0) out += alphabet[(acc << (5 - bits)) & 31];
+  return `${prefix}${out}`;
 }
 
 // Drizzle wraps a failed query in its own error whose message is the
@@ -83,7 +118,20 @@ export function walletPriceOf(priceTari: number): number {
 // agent on this deployment to fetch a code, so the plain code never
 // leaves the server except inside the email Brevo sends to the
 // member's own address.
+// Security fix chain 2026-11-29 (M4): the code hash is an HMAC with
+// a server secret when EMAIL_CODE_SECRET is set on the deployment, so
+// a leaked database cannot be brute-forced offline — a fast unsalted
+// SHA-256 of a 6-digit code falls in seconds. Without the secret it
+// falls back to plain SHA-256 as before. Set EMAIL_CODE_SECRET on
+// Render to switch the HMAC on: codes live only 10 minutes, so no
+// migration is needed and at most one pending code is invalidated.
 export async function hashEmailCode(email: string, value: string): Promise<string> {
+  const secret = process.env.EMAIL_CODE_SECRET ?? "";
+  if (secret) {
+    return createHmac("sha256", secret)
+      .update(`${email}:${value}`)
+      .digest("hex");
+  }
   const data = new TextEncoder().encode(`${email}:${value}`);
   const digest = await crypto.subtle.digest("SHA-256", data);
   return Array.from(new Uint8Array(digest))
@@ -470,6 +518,31 @@ export async function hashSignInPin(handle: string, pin: string): Promise<string
 // re-hashes the PIN to scrypt without locking anyone out.
 const SCRYPT_PARAMS = { N: 16384, r: 8, p: 1, keyLen: 64 } as const;
 
+async function scryptPin(input: string, salt: Buffer): Promise<Buffer> {
+  // Node's scrypt defaults are N=16384, r=8, p=1 — the same values
+  // SCRYPT_PARAMS holds. They are passed explicitly nowhere because
+  // the promisified overload only takes (password, salt, keylen).
+  const key = await scryptAsync(input, salt, SCRYPT_PARAMS.keyLen);
+  return key as Buffer;
+}
+
+// Security fix chain 2026-11-29 (H9): PINs are bound to the immutable
+// account id, not the changeable user tag. V2 hashed `pin:handle:pin`,
+// so changing your tag locked you out of PIN sign-in. V3 hashes
+// `pin:accountId:pin`; a tag change no longer touches the PIN.
+// V2 (and the legacy unsalted SHA-256) are still verified on sign-in
+// and re-hashed to V3 on success, so no member is locked out by the move.
+export async function hashSignInPinV3(
+  accountId: number,
+  pin: string,
+): Promise<string> {
+  const salt = randomBytes(16);
+  const key = await scryptPin(`pin:${accountId}:${pin}`, salt);
+  return `scrypt$${salt.toString("hex")}$${key.toString("hex")}`;
+}
+
+// Kept for the legacy-verify path and its tests: V2 hashes
+// `pin:handle:pin` with a random salt. New code must use V3.
 export function hashSignInPinV2(handle: string, pin: string): string {
   const salt = randomBytes(16);
   const key = scryptSync(
@@ -481,7 +554,11 @@ export function hashSignInPinV2(handle: string, pin: string): string {
   return `scrypt$${salt.toString("hex")}$${key.toString("hex")}`;
 }
 
+// Security fix chain 2026-11-29 (M14): scrypt now runs async, so a
+// sign-in flood cannot block the single Render process's event loop
+// for 50-100 ms per verify the way scryptSync did.
 export async function verifySignInPin(
+  accountId: number,
   handle: string,
   pin: string,
   stored: string,
@@ -493,12 +570,14 @@ export async function verifySignInPin(
     if (salt.length !== 16 || expected.length !== SCRYPT_PARAMS.keyLen) {
       return { ok: false, needsUpgrade: false };
     }
-    const key = scryptSync(`pin:${handle}:${pin}`, salt, SCRYPT_PARAMS.keyLen, {
-      N: SCRYPT_PARAMS.N,
-      r: SCRYPT_PARAMS.r,
-      p: SCRYPT_PARAMS.p,
-    });
-    return { ok: timingSafeEqual(key, expected), needsUpgrade: false };
+    // V3 first (account id), then V2 (handle): a V2 hash still verifies
+    // and reports needsUpgrade, so the caller re-hashes it to V3.
+    const keyV3 = await scryptPin(`pin:${accountId}:${pin}`, salt);
+    if (timingSafeEqual(keyV3, expected)) {
+      return { ok: true, needsUpgrade: false };
+    }
+    const keyV2 = await scryptPin(`pin:${handle}:${pin}`, salt);
+    return { ok: timingSafeEqual(keyV2, expected), needsUpgrade: true };
   }
   // Legacy unsalted SHA-256. A correct PIN still verifies, but the
   // caller must re-hash it to scrypt right away (needsUpgrade).
@@ -508,7 +587,7 @@ export async function verifySignInPin(
 
 // Legacy PIN check, kept for the one migration step above: returns true
 // only when the stored value is the old unsalted SHA-256 of
-// `pin:handle:pin`. New code must use verifySignInPin + hashSignInPinV2.
+// `pin:handle:pin`. New code must use verifySignInPin + hashSignInPinV3.
 export async function verifyLegacySignInPin(
   handle: string,
   pin: string,
@@ -522,9 +601,9 @@ export async function verifyLegacySignInPin(
   return timingSafeEqual(actualBuf, expected);
 }
 
-// --- Security audit 2026-11-25, multi-session 2026-11-29 ---------
-// The profiles table holds ONE row (id 1) shared by the whole shared
-// database, so it cannot tell who is calling: before the audit every
+// --- Security audit 2026-11-25, multi-session 2026-11-29, fix chain 2026-11-29 (H6/H7) ---------
+// The profiles table used to hold ONE row (id 1) shared by the whole
+// database, so it could not tell who is calling: before the audit every
 // action that read that row acted as whoever signed in last, and anyone
 // on the internet could call deleteAccount with no credential at all.
 // Sign in / sign up now issue a random 32 byte token; only its SHA-256
@@ -534,17 +613,24 @@ export async function verifyLegacySignInPin(
 // go through requireSessionProfile, which refuses when the token does
 // not match.
 //
-// Multi-session (migration 0017, 2026-11-29): a sign in now inserts
-// a row in the sessions table as well as writing the legacy hash on
-// the profile row, so the door phone and the member's own phone stay
-// signed in at the same time. A token is accepted when it matches
-// EITHER the legacy profile hash (a device signed in before 0017
-// keeps working until it signs in again) OR a sessions row whose
-// account matches the profile row's account. The account check
-// matters: the profile row is shared and a later sign in by another
-// member rewrites it, so a sessions row for the old account must
-// stop working once the profile row belongs to someone else, exactly
-// as the old single-hash behaviour did.
+// Multi-session (migration 0017, 2026-11-29): a sign in inserts a row
+// in the sessions table as well, so the door phone and the member's own
+// phone stay signed in at the same time.
+//
+// Fix chain 2026-11-29 (H7): the sessions table is now the source of
+// truth and profiles are per-account. The old code gated every session
+// on the single shared profiles row (id 1), so a second account's
+// sign-in rewrote that row and broke the first account's sessions.
+// Now a token is accepted when it matches a sessions row for its own
+// account — whatever the shared row says — and the profile returned is
+// that account's own row. The legacy profile hash is only a fallback
+// for devices signed in before migration 0017, and it stops working
+// at LEGACY_SESSION_SUNSET_MS (H6: sessions expire — 30 days from
+// sign-in, so a stolen token stops working on its own).
+export const SESSION_TTL_MS = 30 * 24 * 3600 * 1000;
+export const SESSION_MAX_PER_ACCOUNT = 10;
+export const LEGACY_SESSION_SUNSET_MS = Date.parse("2026-12-06T00:00:00Z");
+
 export function issueSessionToken(): string {
   return randomBytes(32).toString("hex");
 }
@@ -569,45 +655,258 @@ async function findSessionByHash(db: Db, tokenHash: string) {
   return rows[0] ?? null;
 }
 
-// True when the presented token is this profile's session, either
-// through the legacy profile hash or through a sessions row for the
-// same account. Touching last seen is best effort: a failed touch
-// must never sign a valid device out.
-async function isSessionValid(
-  db: Db,
-  ctx: ActionContext,
-  profileRow: Awaited<ReturnType<typeof getProfileRow>>,
-): Promise<boolean> {
-  const presented = ctx.sessionTokenHash ?? null;
-  if (!presented || !profileRow) return false;
-  if (sessionHashesMatch(profileRow.sessionTokenHash ?? null, presented)) {
-    return true;
-  }
-  const session = await findSessionByHash(db, presented);
-  if (!session) return false;
-  if (profileRow.accountId !== null && session.accountId !== profileRow.accountId) {
-    return false;
-  }
-  try {
-    await db
-      .update(schema.sessions)
-      .set({ lastSeenAt: new Date() })
-      .where(eq(schema.sessions.id, session.id));
-  } catch {
-    // Last seen is only a display detail; ignore a failed touch.
-  }
-  return true;
+function sessionExpiryOf(
+  session: typeof schema.sessions.$inferSelect,
+): Date {
+  // A NULL expiry on a pre-migration row reads as createdAt + 30 days.
+  if (session.expiresAt) return session.expiresAt;
+  return new Date(session.createdAt.getTime() + SESSION_TTL_MS);
 }
 
-// Returns the shared profile row only when the caller presents the
-// session token issued to it. Throws otherwise, so unauthenticated
-// callers can never act as the signed in member.
-export async function requireSessionProfile(db: Db, ctx: ActionContext) {
+async function getProfileRowForAccount(db: Db, accountId: number) {
+  const rows = await db
+    .select()
+    .from(schema.profiles)
+    .where(eq(schema.profiles.accountId, accountId))
+    .orderBy(asc(schema.profiles.id));
+  return rows[0] ?? null;
+}
+
+// Resolves the caller's session to its account and that account's own
+// profile row. Returns null when the caller sent no token, the token
+// is unknown, or the session has expired.
+export async function resolveSession(db: Db, ctx: ActionContext) {
+  const presented = ctx.sessionTokenHash ?? null;
+  if (!presented) return null;
+  const session = await findSessionByHash(db, presented);
+  if (session) {
+    if (sessionExpiryOf(session).getTime() <= Date.now()) {
+      // Expired: prune it best effort so the table does not grow forever.
+      try {
+        await db.delete(schema.sessions).where(eq(schema.sessions.id, session.id));
+      } catch {
+        // Pruning is housekeeping; a failed prune must never sign anyone out.
+      }
+      return null;
+    }
+    try {
+      await db
+        .update(schema.sessions)
+        .set({ lastSeenAt: new Date() })
+        .where(eq(schema.sessions.id, session.id));
+    } catch {
+      // Last seen is only a display detail; ignore a failed touch.
+    }
+    const profile = await getProfileRowForAccount(db, session.accountId);
+    if (!profile) return null;
+    return { accountId: session.accountId, profile };
+  }
+  // Legacy fallback: a device signed in before migration 0017 has no
+  // sessions row, so its token only lives as the hash on the shared
+  // profile row. It keeps working until LEGACY_SESSION_SUNSET_MS, then
+  // the device must sign in again and gets a sessions row.
+  if (Date.now() >= LEGACY_SESSION_SUNSET_MS) return null;
   const row = await getProfileRow(db);
-  if (!row || !(await isSessionValid(db, ctx, row))) {
+  if (!row || row.accountId === null) return null;
+  if (!sessionHashesMatch(row.sessionTokenHash ?? null, presented)) {
+    return null;
+  }
+  const profile = (await getProfileRowForAccount(db, row.accountId)) ?? row;
+  return { accountId: row.accountId, profile };
+}
+
+// Returns the calling member's own profile row only when they present
+// a session token issued to their account. Throws otherwise, so
+// unauthenticated callers can never act as the signed in member.
+export async function requireSessionProfile(db: Db, ctx: ActionContext) {
+  const resolved = await resolveSession(db, ctx);
+  if (!resolved) {
     throw new Error("You are not signed in on this device. Sign in again.");
   }
-  return row;
+  return resolved.profile;
+}
+
+// --- Security fix chain 2026-11-29: generic in-memory rate limits ---
+// Best effort, documented as such (M5): on Render (one long-running
+// process) these are exact; on serverless they are per instance, so
+// they slow an attacker rather than stopping one outright. A persistent
+// store (DB-backed counters) is the follow-up; the limits below are the
+// real guard for the demo deployment.
+const actionRateLimits = new Map<string, number[]>();
+
+export function checkActionRateLimit(
+  key: string,
+  max: number,
+  windowMs: number,
+  message: string,
+): void {
+  const now = Date.now();
+  const stamps = (actionRateLimits.get(key) ?? []).filter(
+    (t) => now - t < windowMs,
+  );
+  if (stamps.length >= max) throw new Error(message);
+  stamps.push(now);
+  actionRateLimits.set(key, stamps);
+}
+
+// --- Security fix chain 2026-11-29 (C1/C2): wallet-ownership proof ---
+// A wallet address is public on-chain data, so sign-in and wallet
+// linking must prove the caller controls the address's owner key.
+// Flow: requestWalletChallenge issues a random 32-byte challenge
+// (single use, 10 minutes) -> the wallet signs it with
+// tari_signWalletOwnershipChallenge (Sapient, seed-derived local
+// accounts only) -> verifyWalletProof checks the challenge row and the
+// Ristretto Schnorr signature server-side (server/wallet-proof.ts).
+// A wallet that cannot sign (daemon-relayed account, old Sapient) gets
+// no proof and no session: PIN sign-in and email join still work.
+export const WALLET_CHALLENGE_TTL_MS = 10 * 60 * 1000;
+const WALLET_CHALLENGE_MAX_PER_HOUR = 10;
+
+export const walletProofFields = {
+  challenge: z.string().trim().regex(/^[0-9a-fA-F]{64}$/, "That wallet proof is not complete."),
+  publicNonce: z.string().trim().regex(/^[0-9a-fA-F]{64}$/, "That wallet proof is not complete."),
+  signature: z.string().trim().regex(/^[0-9a-fA-F]{64}$/, "That wallet proof is not complete."),
+};
+
+export type WalletProofArgs = {
+  challenge: string;
+  publicNonce: string;
+  signature: string;
+};
+
+export async function issueWalletChallenge(
+  db: Db,
+  walletAddress: string,
+): Promise<string> {
+  const address = walletAddress.trim();
+  if (!isValidOotleAddress(address)) {
+    throw new Error("That wallet address does not look like a Tari otl_ address.");
+  }
+  checkActionRateLimit(
+    `wallet-challenge:${address}`,
+    WALLET_CHALLENGE_MAX_PER_HOUR,
+    60 * 60 * 1000,
+    "Too many wallet proofs asked for that address. Try again in an hour.",
+  );
+  const now = new Date();
+  // Prune expired challenges best effort.
+  await db
+    .delete(schema.walletChallenges)
+    .where(sql`${schema.walletChallenges.expiresAt} < ${now.getTime()}`);
+  const challenge = randomBytes(32).toString("hex");
+  await db.insert(schema.walletChallenges).values({
+    walletAddress: address,
+    challenge,
+    expiresAt: new Date(now.getTime() + WALLET_CHALLENGE_TTL_MS),
+    createdAt: now,
+  });
+  return challenge;
+}
+
+// Verifies a wallet-ownership proof against its server-issued
+// challenge. Consumes the challenge (single use) and returns the
+// network the address carries, or throws a plain-words refusal.
+export async function verifyWalletProof(
+  db: Db,
+  walletAddress: string,
+  proof: WalletProofArgs,
+): Promise<string> {
+  const address = walletAddress.trim();
+  const rows = await db
+    .select()
+    .from(schema.walletChallenges)
+    .where(
+      and(
+        eq(schema.walletChallenges.walletAddress, address),
+        eq(schema.walletChallenges.challenge, proof.challenge.toLowerCase()),
+      ),
+    );
+  const row = rows[0];
+  if (!row) {
+    throw new Error(
+      "That wallet proof does not match a challenge this server issued. Ask for a fresh challenge and approve it in Sapient.",
+    );
+  }
+  // Single use: the row goes whatever the outcome, so a proof cannot
+  // be replayed after a failed verify.
+  await db
+    .delete(schema.walletChallenges)
+    .where(eq(schema.walletChallenges.id, row.id));
+  if (row.expiresAt.getTime() <= Date.now()) {
+    throw new Error(
+      "That wallet challenge has run out of time. Ask for a fresh one and approve it in Sapient.",
+    );
+  }
+  const checked = verifyWalletOwnershipProof({
+    walletAddress: address,
+    challenge: proof.challenge,
+    publicNonce: proof.publicNonce,
+    signature: proof.signature,
+  });
+  if (!checked.valid) {
+    throw new Error(
+      "Sapient could not prove that wallet is yours. If that wallet is not a seed wallet in Sapient, sign in with your user tag and PIN instead.",
+    );
+  }
+  return checked.network;
+}
+
+// --- Security fix chain 2026-11-29 (H2/H11): organiser / admin ---
+export async function isAdminAccount(db: Db, accountId: number | null): Promise<boolean> {
+  if (accountId === null) return false;
+  const rows = await db
+    .select()
+    .from(schema.accounts)
+    .where(eq(schema.accounts.id, accountId));
+  return rows[0]?.role === "admin";
+}
+
+export function isEventOrganiser(
+  profile: { accountId: number | null; displayName: string },
+  event: {
+    createdByAccountId: number | null;
+    organiserName: string;
+  },
+): boolean {
+  if (profile.accountId === null) return false;
+  if (
+    event.createdByAccountId !== null &&
+    event.createdByAccountId === profile.accountId
+  ) {
+    return true;
+  }
+  // Legacy events (created before the column existed) match on the
+  // organiser name the event was created with.
+  if (event.createdByAccountId === null) {
+    return (
+      profile.displayName.trim().toLowerCase() ===
+      event.organiserName.trim().toLowerCase()
+    );
+  }
+  return false;
+}
+
+// The caller must be the event's organiser, or an admin (the organiser
+// account is an admin and covers events created before the ownership
+// column existed, like the demo event whose organiser reads "Doorlist").
+export async function requireEventOrganiser(
+  db: Db,
+  ctx: ActionContext,
+  event: {
+    createdByAccountId: number | null;
+    organiserName: string;
+  },
+) {
+  const profile = await requireSessionProfile(db, ctx);
+  if (isEventOrganiser(profile, event)) return profile;
+  if (await isAdminAccount(db, profile.accountId)) return profile;
+  throw new Error("Only the organiser of that event can do that.");
+}
+
+export async function requireAdmin(db: Db, ctx: ActionContext) {
+  const profile = await requireSessionProfile(db, ctx);
+  if (await isAdminAccount(db, profile.accountId)) return profile;
+  throw new Error("Only the organiser account can change that.");
 }
 
 // --- Security audit 2026-11-25: brute-force rate limits ---------------
@@ -665,6 +964,35 @@ export function recordEmailCodeRequest(email: string): void {
   const stamps = emailCodeRequests.get(email) ?? [];
   stamps.push(Date.now());
   emailCodeRequests.set(email, stamps);
+}
+
+// Security fix chain 2026-11-29 (M5): a GLOBAL daily cap on
+// verification emails, on top of the per-email limit above. Brevo's
+// allowance is 300 a day; without a global cap one caller could drain
+// it across many inboxes. Best-effort in-memory (see
+// checkActionRateLimit): it resets on restart, so the per-email limit
+// and the provider's own quota are the backstop.
+const EMAIL_SENDS_PER_DAY_MAX = 300;
+const emailSendsToday = { day: "", count: 0 };
+
+export function checkEmailSendCap(): void {
+  const day = new Date().toISOString().slice(0, 10);
+  if (emailSendsToday.day !== day) {
+    emailSendsToday.day = day;
+    emailSendsToday.count = 0;
+  }
+  if (emailSendsToday.count >= EMAIL_SENDS_PER_DAY_MAX) {
+    throw new Error("Too many verification emails sent today. Try again tomorrow.");
+  }
+}
+
+export function recordEmailSend(): void {
+  const day = new Date().toISOString().slice(0, 10);
+  if (emailSendsToday.day !== day) {
+    emailSendsToday.day = day;
+    emailSendsToday.count = 0;
+  }
+  emailSendsToday.count += 1;
 }
 
 // Gaming layer: XP, streaks and quests are worked out only from real
@@ -914,9 +1242,33 @@ export async function storeAvatarImage(
   if (dataBase64.length > 2_800_000) {
     throw new Error("That photo is too big. Pick a smaller photo, under about 2 MB.");
   }
-  const bytes = Uint8Array.from(atob(dataBase64), (c) => c.charCodeAt(0));
+  let bytes: Uint8Array;
+  try {
+    bytes = Uint8Array.from(atob(dataBase64), (c) => c.charCodeAt(0));
+  } catch {
+    throw new Error("That photo could not be read. Pick another photo and try again.");
+  }
+  // Security fix chain 2026-11-29 (M12): the MIME allowlist alone
+  // never proved the bytes are a real image. Check the magic bytes
+  // against the claimed type before anything is stored.
+  const isJpeg = bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  const isPng =
+    bytes.length >= 8 &&
+    bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 &&
+    bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a;
+  const isWebp =
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+    bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50;
+  const matchesType =
+    (mimeType === "image/jpeg" && isJpeg) ||
+    (mimeType === "image/png" && isPng) ||
+    (mimeType === "image/webp" && isWebp);
+  if (!matchesType) {
+    throw new Error("That file is not a real photo of the type it claims to be. Pick a JPG, PNG or WebP photo.");
+  }
   const safeOwner = owner.replace(/[^a-z0-9]+/gi, "-").slice(0, 40) || "member";
-  const key = `avatars/${safeOwner}-${Date.now()}`;
+  const key = `avatars/${safeOwner}-${Date.now()}-${randomBytes(4).toString("hex")}`;
   // ctx.blobs.put returns the key to store: the blob URL on Vercel Blob,
   // or the data URL itself when no blob token is configured (see
   // server/blobs.ts), so the bytes stay reachable without a blob store.
@@ -1178,25 +1530,62 @@ async function issueProfileSession(
 ): Promise<string> {
   const token = issueSessionToken();
   const tokenHash = hashSessionToken(token);
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + SESSION_TTL_MS);
+  // Security fix chain 2026-11-29 (H7/H8): the profile row is
+  // per-account, keyed by accountId — a sign-in no longer rewrites the
+  // single shared row and breaks another member's sessions. An earned
+  // avatar frame is preserved: sign-in used to reset it to "none" and
+  // wipe quest progress. Privacy toggles are preserved the same way.
+  const existing = await getProfileRowForAccount(db, values.accountId);
   const row = {
     ...values,
-    frame: "none" as const,
-    showOnMap: 0,
-    showInChat: 1,
+    frame: existing?.frame ?? ("none" as const),
+    showOnMap: existing?.showOnMap ?? 0,
+    showInChat: existing?.showInChat ?? 1,
     sessionTokenHash: tokenHash,
-    updatedAt: new Date(),
+    updatedAt: now,
   };
-  const prof = await getProfileRow(db);
-  if (prof) await db.update(schema.profiles).set(row).where(eq(schema.profiles.id, 1));
-  else await db.insert(schema.profiles).values({ id: 1, ...row });
+  if (existing) {
+    await db
+      .update(schema.profiles)
+      .set(row)
+      .where(eq(schema.profiles.id, existing.id));
+  } else {
+    await db.insert(schema.profiles).values(row);
+  }
   await db.insert(schema.sessions).values({
     id: randomBytes(16).toString("hex"),
     accountId: values.accountId,
     tokenHash,
     deviceLabel: (values.deviceLabel ?? "").trim().slice(0, 40),
-    createdAt: new Date(),
-    lastSeenAt: new Date(),
+    createdAt: now,
+    lastSeenAt: now,
+    expiresAt,
   });
+  // Security fix chain 2026-11-29 (H6): at most 10 live devices per
+  // account; the oldest sign-ins past the cap are revoked, and expired
+  // rows are pruned, so sessions cannot accumulate forever.
+  try {
+    const rows = await db
+      .select()
+      .from(schema.sessions)
+      .where(eq(schema.sessions.accountId, values.accountId))
+      .orderBy(desc(schema.sessions.createdAt));
+    for (const extra of rows.slice(SESSION_MAX_PER_ACCOUNT)) {
+      await db.delete(schema.sessions).where(eq(schema.sessions.id, extra.id));
+    }
+    await db
+      .delete(schema.sessions)
+      .where(
+        and(
+          eq(schema.sessions.accountId, values.accountId),
+          sql`${schema.sessions.expiresAt} < ${now.getTime()}`,
+        ),
+      );
+  } catch {
+    // Cap/prune is housekeeping; a failed prune must never break sign-in.
+  }
   return token;
 }
 
@@ -1255,43 +1644,28 @@ export function validateCreateEventInstruction(
   return null;
 }
 
-// Audit 2026-11-29 (item 10a): a wallet payment id used to be taken on
-// trust, so any made up string marked a ticket "Paid on Tari". A buy
-// that carries a wallet payment id for an event that lives on Tari now
-// checks the id against the Tari indexer first, using the same lookup
-// pattern and timeout style as lookupTransaction: the result endpoint
-// answers only for a transaction that committed. Anything else fails
-// closed and no ticket is issued.
+// Audit 2026-11-29 (item 10a, fixed properly in the 2026-11-29 fix
+// chain, H1): a wallet payment id used to be taken on trust, so any
+// made up string marked a ticket "Paid on Tari" — and the first fix
+// only checked HTTP 200 from the indexer. Now the transaction result
+// is parsed for real (server/tari-result.ts): the decision must be
+// Commit, the result must carry the template's own `*.bought` event
+// with a paid amount at or above the ticket's face price, and the
+// saved component's id must appear in the result, so a buy on another
+// component (or a create_event / refund / settle tx) cannot stand in
+// for a buy. Anything else fails closed and no ticket is issued.
 async function verifyOnChainPayment(
   txId: string,
   network: string,
+  componentAddress: string,
+  minPriceTari: number,
 ): Promise<void> {
-  const base =
-    network === "mainnet"
-      ? "https://indexer-a.ootle.tari.com"
-      : "https://ootle-indexer-a.tari.com";
-  let res: Response;
-  try {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 9000);
-    try {
-      res = await fetch(
-        `${base}/transactions/${encodeURIComponent(txId)}/result?include_proof=false`,
-        { signal: ctrl.signal, headers: { accept: "application/json" } },
-      );
-    } finally {
-      clearTimeout(timer);
-    }
-  } catch {
-    throw new Error(
-      "We could not reach Tari to check that payment just now, so no ticket was issued. Please try again in a moment.",
-    );
-  }
-  if (!res.ok) {
-    throw new Error(
-      "That payment could not be found on Tari, so no ticket was issued. Please check the payment went through in your wallet and try again.",
-    );
-  }
+  await verifyBuyTransaction({
+    txId,
+    network,
+    componentAddress,
+    minPriceTari,
+  });
 }
 
 // Holder name 2026-11-29: tickets bought before the buyTicket fix
@@ -1313,19 +1687,68 @@ async function buyerDisplayName(
   return name !== "" ? name : ticket.holderName;
 }
 
+// Security fix chain 2026-11-29 (H3): chat access, as a standalone
+// helper so chatAccess, listMessages and postMessage all decide it the
+// same way. It is decided for the CALLER's session, by account id —
+// never from the shared profile row, and never for an anonymous
+// caller. Kept outside the actions object because the handlers call
+// it and a self-reference inside the object literal breaks typing.
+export async function checkChatAccess(
+  db: Db,
+  eventId: number,
+  ctx: ActionContext,
+): Promise<{ canChat: boolean; isOrganiser: boolean; holdsTicket: boolean }> {
+  const evs = await db
+    .select()
+    .from(schema.events)
+    .where(eq(schema.events.id, eventId));
+  const ev = evs[0];
+  if (!ev) return { canChat: false, isOrganiser: false, holdsTicket: false };
+  const resolved = await resolveSession(db, ctx);
+  if (!resolved) return { canChat: false, isOrganiser: false, holdsTicket: false };
+  const profile = resolved.profile;
+  const isOrganiser =
+    isEventOrganiser(profile, ev) ||
+    (await isAdminAccount(db, profile.accountId));
+  const tix = await db
+    .select()
+    .from(schema.tickets)
+    .where(eq(schema.tickets.eventId, eventId));
+  const holdsTicket = tix.some(
+    (t) =>
+      (profile.accountId !== null &&
+        t.buyerAccountId !== null &&
+        t.buyerAccountId === profile.accountId &&
+        t.status !== "refunded") ||
+      // A ticket with no signed-in owner belongs to whoever holds
+      // its name on the door record — the legacy fallback for
+      // guest/claim tickets.
+      (t.buyerAccountId === null &&
+        t.holderName.trim().toLowerCase() ===
+          profile.displayName.trim().toLowerCase() &&
+        t.status !== "refunded"),
+  );
+  return {
+    canChat: isOrganiser || holdsTicket,
+    isOrganiser,
+    holdsTicket,
+  };
+}
+
 export const actions = {
   getProfile: {
     description: "Returns the user's Doorlist profile and avatar settings.",
     input: z.object({}),
     response: z.object({ profile: profileShape.nullable() }),
     async handler(db, _args, ctx): Promise<{ profile: z.infer<typeof profileShape> | null }> {
-      // Audit 2026-11-25, multi-session 2026-11-29: the profile row is
-      // shared, so it is only returned to a device holding a session
-      // token issued at sign in, either the legacy profile hash or a
-      // sessions row for the same account. Without it the caller is
-      // signed out, not the last member who signed in on this database.
-      const row = await getProfileRow(db);
-      if (!row || !(await isSessionValid(db, ctx, row))) {
+      // Audit 2026-11-25, multi-session 2026-11-29, fix chain 2026-11-29
+      // (H7): the profile returned is the CALLER's own per-account row,
+      // resolved from their session token — never the shared row of
+      // whoever signed in last. Without a live session the caller is
+      // signed out and sees nothing.
+      const resolved = await resolveSession(db, ctx);
+      const row = resolved?.profile ?? null;
+      if (!row) {
         return { profile: null };
       }
       let walletAddress = "";
@@ -1370,14 +1793,13 @@ export const actions = {
   },
 
   saveProfile: {
-    description: "Creates or updates the user's profile, avatar style and privacy toggles.",
+    description: "Creates or updates the user's profile, avatar style and privacy toggles. Avatar frames are earned through Soon quests only and can never be set here.",
     input: z.object({
       displayName: z.string().trim().min(1).max(40),
       handle: z.string().trim().max(30),
       avatarStyle: z.enum(["upload", "m-classic", "m-waves", "m-cap", "m-locs", "f-bob", "f-curls", "f-ponytail", "f-braids"]),
       avatarGender: z.enum(["male", "female"]),
       avatarHue: z.number().int().min(0).max(360),
-      frame: z.enum(["none", "bronze", "silver", "gold", "vip"]),
       showOnMap: z.boolean(),
       showInChat: z.boolean(),
       ...avatarImageFields,
@@ -1408,6 +1830,10 @@ export const actions = {
           throw new Error("That user tag is already taken. Pick another one.");
         }
       }
+      // Security fix chain 2026-11-29 (H8): `frame` is no longer an
+      // input at all — quest frames are server-computed in
+      // claimQuestReward and a client-set frame used to bypass it.
+      // The stored frame is left exactly as it is.
       const values = {
         displayName: args.displayName,
         handle: args.handle,
@@ -1415,22 +1841,21 @@ export const actions = {
         avatarGender: args.avatarGender,
         avatarHue: args.avatarHue,
         avatarImageKey,
-        frame: args.frame,
         showOnMap: args.showOnMap ? 1 : 0,
         showInChat: args.showInChat ? 1 : 0,
         updatedAt: new Date(),
       };
-      if (existing) {
-        await db
-          .update(schema.profiles)
-          .set(values)
-          .where(eq(schema.profiles.id, 1));
-      } else {
-        await db.insert(schema.profiles).values({ id: 1, ...values });
-      }
+      // Security fix chain 2026-11-29 (H7): update the caller's OWN
+      // profile row, not the shared row id 1.
+      await db
+        .update(schema.profiles)
+        .set(values)
+        .where(eq(schema.profiles.id, existing.id));
       // Keep the member account row in step with the profile, so a
       // nickname, user tag or avatar change here is also what Login
-      // and the members list see.
+      // and the members list see. Security fix chain 2026-11-29 (H9):
+      // the PIN is bound to the account id, so a tag change here no
+      // longer locks the member out of PIN sign-in.
       if (accountId !== null) {
         await db
           .update(schema.accounts)
@@ -1508,7 +1933,7 @@ export const actions = {
     }),
     response: z.object({ id: z.number() }),
     async handler(db, args, ctx) {
-      await requireSessionProfile(db, ctx); // Audit 2026-11-25: signed in members only.
+      const profile = await requireSessionProfile(db, ctx); // Audit 2026-11-25: signed in members only.
       const startsAt = new Date(args.startsAt);
       if (Number.isNaN(startsAt.getTime())) {
         throw new Error("That event date does not look right. Pick a date and time.");
@@ -1537,6 +1962,9 @@ export const actions = {
           venueBps,
           refundCutoffHours: args.refundCutoffHours,
           status: "live",
+          // Security fix chain 2026-11-29 (H2): the event remembers
+          // who created it, so organiser actions can be gated on it.
+          createdByAccountId: profile.accountId,
         })
         .returning({ id: schema.events.id });
       const ev = inserted[0];
@@ -1563,7 +1991,15 @@ export const actions = {
     }),
     response: z.object({ ok: z.literal(true) }),
     async handler(db, args, ctx): Promise<{ ok: true }> {
-      await requireSessionProfile(db, ctx); // Audit 2026-11-25: signed in members only.
+      const evs = await db
+        .select()
+        .from(schema.events)
+        .where(eq(schema.events.id, args.eventId));
+      if (!evs[0]) throw new Error("That event does not exist.");
+      // Security fix chain 2026-11-29 (H2): only the event's organiser
+      // (or the admin) can settle or cancel it — any signed-in member
+      // used to be able to.
+      await requireEventOrganiser(db, ctx, evs[0]);
       await db
         .update(schema.events)
         .set({ status: args.status })
@@ -1589,12 +2025,14 @@ export const actions = {
     }),
     response: z.object({ ok: z.literal(true) }),
     async handler(db, args, ctx): Promise<{ ok: true }> {
-      await requireSessionProfile(db, ctx); // Audit 2026-11-25: signed in members only.
       const evs = await db
         .select()
         .from(schema.events)
         .where(eq(schema.events.id, args.eventId));
       if (!evs[0]) throw new Error("That event does not exist.");
+      // Security fix chain 2026-11-29 (H2): only the event's organiser
+      // (or the admin) can change it.
+      await requireEventOrganiser(db, ctx, evs[0]);
       const tix = await db
         .select()
         .from(schema.tickets)
@@ -1624,18 +2062,101 @@ export const actions = {
     },
   },
 
+  startBuyIntent: {
+    description: "Starts a buy: the server issues one unguessable reference for this buy intent (ticket type, buyer and price), valid for 24 hours. buyTicket only accepts a reference issued here, so a replayed or invented reference buys nothing.",
+    input: z.object({
+      ticketTypeId: z.number().int().positive(),
+      buyerAccountId: z.number().int().positive().nullable().default(null),
+    }),
+    response: z.object({
+      idempotencyKey: z.string(),
+      priceTari: z.number(),
+      walletDiscount: z.boolean(),
+    }),
+    async handler(db, args, ctx) {
+      let buyerAccountId: number | null = null;
+      let walletDiscount = false;
+      if (args.buyerAccountId !== null) {
+        const profile = await requireSessionProfile(db, ctx);
+        if (profile.accountId !== args.buyerAccountId) {
+          throw new Error("That wallet discount belongs to another member. Sign in as that member first.");
+        }
+        buyerAccountId = args.buyerAccountId;
+        const accs = await db
+          .select()
+          .from(schema.accounts)
+          .where(eq(schema.accounts.id, args.buyerAccountId));
+        walletDiscount = accs[0]?.walletConnected === 1;
+      }
+      const types = await db
+        .select()
+        .from(schema.ticketTypes)
+        .where(eq(schema.ticketTypes.id, args.ticketTypeId));
+      const type = types[0];
+      if (!type) throw new Error("That ticket type no longer exists.");
+      const evs = await db
+        .select()
+        .from(schema.events)
+        .where(eq(schema.events.id, type.eventId));
+      const ev = evs[0];
+      if (!ev || ev.status !== "live") {
+        throw new Error("This event is not on sale right now.");
+      }
+      checkActionRateLimit(
+        `buy-intent:${buyerAccountId ?? "guest"}:${type.id}`,
+        20,
+        60 * 1000,
+        "Too many buys started. Wait a minute and try again.",
+      );
+      // An on-chain buy always pays the full face price on Tari.
+      const onChainEvent = (ev.componentAddress ?? "") !== "";
+      let price = walletDiscount ? walletPriceOf(type.priceTari) : type.priceTari;
+      if (onChainEvent) {
+        price = type.priceTari;
+        walletDiscount = false;
+      }
+      const now = new Date();
+      // Prune expired intents best effort.
+      try {
+        await db
+          .delete(schema.buyIntents)
+          .where(sql`${schema.buyIntents.expiresAt} < ${now.getTime()}`);
+      } catch {
+        // Pruning is housekeeping; a failed prune must never block a buy.
+      }
+      const raw = randomBytes(16);
+      raw[6] = ((raw[6] ?? 0) & 0x0f) | 0x40;
+      raw[8] = ((raw[8] ?? 0) & 0x3f) | 0x80;
+      const hex = raw.toString("hex");
+      const key = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+      await db.insert(schema.buyIntents).values({
+        key,
+        ticketTypeId: type.id,
+        buyerAccountId,
+        priceTari: price,
+        expiresAt: new Date(now.getTime() + 24 * 3600 * 1000),
+        createdAt: now,
+      });
+      return { idempotencyKey: key, priceTari: price, walletDiscount };
+    },
+  },
+
   buyTicket: {
-    description: "Buys a ticket and returns its door code. A buyer whose account has a linked Tari wallet gets 25% off, worked out here from the account row. When the buyer paid through their Tari wallet, the payment transaction id and network are recorded on the ticket.",
+    description: "Buys a ticket and returns its door code. A buyer whose account has a linked Tari wallet gets 25% off, worked out here from the account row. When the buyer paid through their Tari wallet, the payment transaction id and network are recorded on the ticket. An event that lives on Tari refuses app-record tickets: it needs a real on-chain payment, verified against the indexer.",
     input: z.object({
       ticketTypeId: z.number().int().positive(),
       holderName: z.string().trim().min(1).max(40),
       buyerAccountId: z.number().int().positive().nullable().default(null),
       txId: z.string().trim().max(120).default(""),
+      // Accepted for backwards compatibility but never trusted: the
+      // network recorded for an on-chain buy comes from the saved
+      // config, and app buys record none.
       network: z.string().trim().max(40).default(""),
-      // 2026-11-29: real idempotency. The client makes one UUID per
-      // buy intent and reuses it on a retry of that same intent.
-      // Empty means no key: the buy behaves exactly as before.
-      idempotencyKey: z.string().trim().max(128).optional().default(""),
+      // Security fix chain 2026-11-29 (M2): the key MUST be one the
+      // server issued for this buy (startBuyIntent). A client-chosen
+      // key is refused: the old key was a bearer credential for the
+      // ticket, replayable by anyone who saw it.
+      idempotencyKey: z.string().trim().uuid(),
     }),
     response: z.object({
       id: z.number(),
@@ -1689,19 +2210,31 @@ export const actions = {
       if (!ev || ev.status !== "live") {
         throw new Error("This event is not on sale right now.");
       }
-      // Audit 2026-11-25 (on-chain buy fix): an on-chain purchase pays
-      // the template, and the template takes the full price fixed when
-      // the event was created — it refuses anything under it. So when
-      // the saved config has an on-chain event component and this buy
-      // carries a wallet payment reference, the ledger records the
-      // full face price with no discount. Recording 7.5 would say the
-      // member paid less than the template took.
+      // Security fix chain 2026-11-29 (C5): whether the event lives on
+      // Tari comes from the EVENT row, not the client and not the
+      // global config. An on-chain event refuses app-record tickets:
+      // a buy with no payment id is refused server-side (the old
+      // stop-and-ask guard was client-only), and an app-only event
+      // refuses a payment id. The 25% wallet discount never applies
+      // on Tari: the template takes the full face price fixed when
+      // the event was created, and recording 7.5 would say the member
+      // paid less than the template took.
+      const onChainEvent = (ev.componentAddress ?? "") !== "";
+      if (onChainEvent && args.txId === "") {
+        throw new Error(
+          "This event lives on Tari, so a ticket needs a real on-chain payment. Pay with your wallet first, then buy with that payment.",
+        );
+      }
+      if (!onChainEvent && args.txId !== "") {
+        throw new Error(
+          "This event does not live on Tari, so it cannot take an on-chain payment.",
+        );
+      }
       const cfgRows = await db
         .select()
         .from(schema.tariConfig)
         .where(eq(schema.tariConfig.id, 1));
-      const onChainEvent =
-        (cfgRows[0]?.componentAddress ?? "") !== "" && args.txId !== "";
+      const network = onChainEvent ? (cfgRows[0]?.network ?? "esmeralda") : "";
       let priceCharged = walletDiscount
         ? walletPriceOf(type.priceTari)
         : type.priceTari;
@@ -1711,29 +2244,29 @@ export const actions = {
         discount = 0;
         walletDiscount = false;
       }
-      // Audit 2026-11-29 (item 10a): only a buy for an event that lives
-      // on Tari and carries a wallet payment id is checked, and the
-      // check runs before anything is issued. App tickets (no payment
-      // id, or no event on Tari) keep working exactly as before, with
-      // no indexer call.
-      // Idempotency 2026-11-29: the key is a UUID the client makes
-      // once per buy intent and reuses on a retry of that same
-      // intent, never for a new buy. The key is scoped globally
-      // because a UUID minted per intent cannot collide with
-      // another member's intent, so a replayed key always means
-      // this same buy. A replay returns the ticket already issued
-      // for it, with its stored price, and never re-checks the
-      // payment or counts against the sold-out limit. Direct
-      // handler calls bypass the zod default, so normalise here.
-      const rawKey =
-        typeof (args as { idempotencyKey?: unknown }).idempotencyKey ===
-        "string"
-          ? ((args as { idempotencyKey: string }).idempotencyKey ?? "").trim()
-          : "";
-      if (rawKey.length > 128) {
-        throw new Error("That buy reference is too long. Try the buy again.");
+      // Security fix chain 2026-11-29 (M2): the buy reference must be
+      // one the server issued for THIS ticket type and THIS buyer
+      // (startBuyIntent). A replay returns the ticket already issued
+      // for it — but only to the same buyer — and never re-checks the
+      // payment or counts against the sold-out limit.
+      const idempotencyKey = args.idempotencyKey;
+      const intentRows = await db
+        .select()
+        .from(schema.buyIntents)
+        .where(eq(schema.buyIntents.key, idempotencyKey));
+      const intent = intentRows[0];
+      if (!intent) {
+        throw new Error("That buy reference was not issued by this server. Start the buy again.");
       }
-      const idempotencyKey = rawKey === "" ? null : rawKey;
+      if (intent.ticketTypeId !== type.id) {
+        throw new Error("That buy reference is for a different ticket type. Start the buy again.");
+      }
+      if (intent.buyerAccountId !== buyerAccountId) {
+        throw new Error("That buy reference belongs to another buyer. Start the buy again.");
+      }
+      if (intent.expiresAt.getTime() <= Date.now()) {
+        throw new Error("That buy reference has run out of time. Start the buy again.");
+      }
       const replayResponse = (row: typeof schema.tickets.$inferSelect) => ({
         id: row.id,
         code: row.code,
@@ -1745,22 +2278,35 @@ export const actions = {
       });
       // The transaction runner and the db share the select API.
       const findByKey = async (runner: any) =>
-        idempotencyKey
-          ? (
-              await runner
-                .select()
-                .from(schema.tickets)
-                .where(eq(schema.tickets.idempotencyKey, idempotencyKey))
-            )[0] ?? null
-          : null;
-      if (idempotencyKey) {
-        const existing = await findByKey(db);
-        if (existing) return replayResponse(existing);
+        (
+          await runner
+            .select()
+            .from(schema.tickets)
+            .where(eq(schema.tickets.idempotencyKey, idempotencyKey))
+        )[0] ?? null;
+      const existing = await findByKey(db);
+      if (existing) {
+        if (existing.buyerAccountId !== buyerAccountId) {
+          throw new Error("That buy already belongs to another member.");
+        }
+        return replayResponse(existing);
       }
       if (onChainEvent) {
+        // H1: one on-chain payment backs exactly one ticket. The
+        // partial UNIQUE index on tickets.tx_id is the backstop; this
+        // lookup is the plain-words refusal.
+        const used = await db
+          .select()
+          .from(schema.tickets)
+          .where(eq(schema.tickets.txId, args.txId));
+        if (used[0]) {
+          throw new Error("That payment was already used for a ticket. Each on-chain payment buys one ticket.");
+        }
         await verifyOnChainPayment(
           args.txId,
-          cfgRows[0]?.network ?? "esmeralda",
+          network,
+          ev.componentAddress ?? "",
+          type.priceTari,
         );
       }
       // Audit 2026-11-25: the sold-out check and the insert used to be
@@ -1773,10 +2319,8 @@ export const actions = {
       let result: ReturnType<typeof replayResponse> | null = null;
       try {
         result = await db.transaction(async (tx) => {
-          if (idempotencyKey) {
-            const existing = await findByKey(tx);
-            if (existing) return replayResponse(existing);
-          }
+          const existing = await findByKey(tx);
+          if (existing) return replayResponse(existing);
           const sold = await tx
             .select()
             .from(schema.tickets)
@@ -1796,11 +2340,11 @@ export const actions = {
               source: "buy",
               priceLockedTari: priceCharged,
               discountTari: discount,
-              paidWithWallet: args.txId !== "" || walletDiscount ? 1 : 0,
+              paidWithWallet: onChainEvent || walletDiscount ? 1 : 0,
               fiatLocked: type.fiatLabel,
               status: "valid",
-              txId: args.txId,
-              network: args.network,
+              txId: onChainEvent ? args.txId : "",
+              network,
               buyerAccountId,
               idempotencyKey,
             })
@@ -1810,22 +2354,24 @@ export const actions = {
           return {
             id,
             code: ticketCode,
-            txId: args.txId,
-            network: args.network,
+            txId: onChainEvent ? args.txId : "",
+            network,
             priceChargedTari: priceCharged,
             discountTari: discount,
             walletDiscount,
           };
         });
       } catch (e) {
-        // UNIQUE backstop: a concurrent replay inserted between our
-        // lookup and our insert, so our insert hit the index. The
-        // failed insert rolled back; re-read and return the ticket
-        // that won instead of reporting a second buy.
-        if (
-          idempotencyKey &&
-          errorMessageChain(e).includes("UNIQUE constraint failed")
-        ) {
+        // UNIQUE backstops: a concurrent replay inserted between our
+        // lookup and our insert, so our insert hit the index; or a
+        // concurrent buy already used this txId. The failed insert
+        // rolled back; re-read and return the ticket that won, or
+        // refuse the reused payment in plain words.
+        const chain = errorMessageChain(e);
+        if (chain.includes("tx_id")) {
+          throw new Error("That payment was already used for a ticket. Each on-chain payment buys one ticket.");
+        }
+        if (chain.includes("UNIQUE constraint failed")) {
           const existing = await findByKey(db);
           if (existing) return replayResponse(existing);
         }
@@ -1838,7 +2384,7 @@ export const actions = {
   },
 
   createClaimLink: {
-    description: "Creates a walletless claim link that works once for a ticket type.",
+    description: "Creates a walletless claim link that works once for a ticket type. Only the event's organiser (or the admin) can create one, and only for a live event.",
     input: z.object({ ticketTypeId: z.number().int().positive() }),
     response: z.object({ id: z.number(), code: z.string() }),
     async handler(db, args, ctx) {
@@ -1848,6 +2394,18 @@ export const actions = {
         .where(eq(schema.ticketTypes.id, args.ticketTypeId));
       const type = types[0];
       if (!type) throw new Error("That ticket type no longer exists.");
+      const evs = await db
+        .select()
+        .from(schema.events)
+        .where(eq(schema.events.id, type.eventId));
+      const ev = evs[0];
+      if (!ev || ev.status !== "live") {
+        throw new Error("That event is not on sale right now.");
+      }
+      // Security fix chain 2026-11-29 (C3): an anonymous caller used
+      // to mint unlimited claim links for any event. Only the
+      // organiser can create one now.
+      await requireEventOrganiser(db, ctx, ev);
       const claimCode = code("CLAIM");
       const inserted = await db
         .insert(schema.claimLinks)
@@ -1867,13 +2425,28 @@ export const actions = {
   },
 
   claimTicket: {
-    description: "Redeems a claim link that works once and mints the ticket to the named holder, no wallet needed.",
+    description: "Redeems a claim link that works once and mints the ticket to the signed-in holder, no wallet needed. The claimer must be signed in first, and the ticket is named after their profile, so a link cannot mint tickets for strangers.",
     input: z.object({
       claimCode: z.string().trim().min(4).max(40),
       holderName: z.string().trim().min(1).max(40),
     }),
     response: z.object({ id: z.number(), code: z.string() }),
     async handler(db, args, ctx) {
+      // Security fix chain 2026-11-29 (C3): an anonymous caller used
+      // to mint unlimited valid tickets with no payment and no
+      // capacity check. Claiming now needs a signed-in member, and
+      // the ticket belongs to that member's account.
+      const profile = await requireSessionProfile(db, ctx);
+      if (profile.accountId === null) {
+        throw new Error("Sign in first, then claim this ticket.");
+      }
+      checkActionRateLimit(
+        `claim:${profile.accountId}`,
+        20,
+        60 * 1000,
+        "Too many claims. Wait a minute and try again.",
+      );
+      const holderName = profile.displayName.trim() || args.holderName;
       const links = await db
         .select()
         .from(schema.claimLinks)
@@ -1887,14 +2460,28 @@ export const actions = {
         .where(eq(schema.ticketTypes.id, link.ticketTypeId));
       const type = types[0];
       if (!type) throw new Error("That ticket type no longer exists.");
+      const evs = await db
+        .select()
+        .from(schema.events)
+        .where(eq(schema.events.id, link.eventId));
+      const ev = evs[0];
+      if (!ev || ev.status !== "live") {
+        throw new Error("That event is not on sale right now.");
+      }
+      if ((ev.componentAddress ?? "") !== "") {
+        throw new Error("That event lives on Tari, so its tickets can only come from a real on-chain payment, not a claim link.");
+      }
       const ticketCode = code("DL");
       // Audit 2026-11-25: claim the link first, conditional on it
       // still being unused, and mint the ticket in the same
       // transaction. Two simultaneous claims can no longer both mint.
+      // Security fix chain 2026-11-29 (C3): the sold-out count is
+      // re-read inside the same transaction, so a claim cannot mint
+      // past the type's quantity.
       const row = await db.transaction(async (tx) => {
         const claimed = await tx
           .update(schema.claimLinks)
-          .set({ used: 1, usedBy: args.holderName })
+          .set({ used: 1, usedBy: holderName })
           .where(
             and(eq(schema.claimLinks.id, link.id), eq(schema.claimLinks.used, 0)),
           )
@@ -1902,17 +2489,25 @@ export const actions = {
         if (claimed.length === 0) {
           throw new Error("That claim link has already been used. Each link mints one ticket.");
         }
+        const sold = await tx
+          .select()
+          .from(schema.tickets)
+          .where(eq(schema.tickets.ticketTypeId, type.id));
+        if (sold.filter((t) => t.status !== "refunded").length >= type.quantity) {
+          throw new Error("That ticket type is sold out.");
+        }
         const inserted = await tx
           .insert(schema.tickets)
           .values({
             eventId: link.eventId,
             ticketTypeId: type.id,
             code: ticketCode,
-            holderName: args.holderName,
+            holderName,
             source: "claim",
             priceLockedTari: type.priceTari,
             fiatLocked: type.fiatLabel,
             status: "valid",
+            buyerAccountId: profile.accountId,
           })
           .returning({ id: schema.tickets.id });
         return inserted[0] ?? null;
@@ -1938,7 +2533,14 @@ export const actions = {
       ),
     }),
     async handler(db, args, ctx) {
-      await requireSessionProfile(db, ctx); // Audit 2026-11-25: signed in members only.
+      const evs = await db
+        .select()
+        .from(schema.events)
+        .where(eq(schema.events.id, args.eventId));
+      if (!evs[0]) throw new Error("That event does not exist.");
+      // Security fix chain 2026-11-29 (C3): claim codes are bearer
+      // credentials for a free ticket — only the organiser sees them.
+      await requireEventOrganiser(db, ctx, evs[0]);
       const rows = await db
         .select()
         .from(schema.claimLinks)
@@ -2033,7 +2635,13 @@ export const actions = {
 
   refundTicket: {
     description: "Refunds a valid ticket in full before the event's refund cutoff.",
-    input: z.object({ ticketId: z.number().int().positive() }),
+    input: z.object({
+      ticketId: z.number().int().positive(),
+      // A ticket bought while signed in is owned by its account. A
+      // guest ticket has no owner, so the door code itself is the
+      // proof: the caller must present it.
+      ticketCode: z.string().trim().max(40).optional().default(""),
+    }),
     response: z.object({ ok: z.literal(true) }),
     async handler(db, args, ctx): Promise<{ ok: true }> {
       const profile = await requireSessionProfile(db, ctx); // Audit 2026-11-25: signed in members only.
@@ -2043,8 +2651,19 @@ export const actions = {
         .where(eq(schema.tickets.id, args.ticketId));
       const t = rows[0];
       if (!t) throw new Error("Ticket not found.");
-      if (t.buyerAccountId !== null && t.buyerAccountId !== profile.accountId) {
-        throw new Error("That ticket belongs to another member.");
+      // Security fix chain 2026-11-29 (H4): the old check only fired
+      // when buyerAccountId was non-null, so ANY signed-in member
+      // could refund a guest, claim or split ticket. Ownership is now
+      // required: the buyer's account, or the ticket code for a
+      // ticket with no owner.
+      if (t.buyerAccountId !== null) {
+        if (t.buyerAccountId !== profile.accountId) {
+          throw new Error("That ticket belongs to another member.");
+        }
+      } else if (
+        args.ticketCode.trim().toUpperCase() !== t.code.trim().toUpperCase()
+      ) {
+        throw new Error("That ticket has no signed-in owner, so its door code is the proof. Enter the code to refund it.");
       }
       if (t.status !== "valid") throw new Error("Only a valid, unused ticket can be refunded.");
       const evs = await db
@@ -2065,6 +2684,16 @@ export const actions = {
         .update(schema.tickets)
         .set({ status: "refunded" })
         .where(eq(schema.tickets.id, t.id));
+      // A refunded ticket cannot stay on the resale market.
+      await db
+        .update(schema.resaleListings)
+        .set({ status: "cancelled" })
+        .where(
+          and(
+            eq(schema.resaleListings.ticketId, t.id),
+            eq(schema.resaleListings.status, "open"),
+          ),
+        );
       ctx.invalidateQueries();
       return { ok: true };
     },
@@ -2076,6 +2705,9 @@ export const actions = {
       ticketId: z.number().int().positive(),
       priceTari: z.number().min(0).max(1000000),
       newHolderName: z.string().trim().min(1).max(40),
+      // See refundTicket: a ticket with no signed-in owner is proved
+      // by its door code.
+      ticketCode: z.string().trim().max(40).optional().default(""),
     }),
     response: z.object({ ok: z.literal(true), code: z.string() }),
     async handler(db, args, ctx): Promise<{ ok: true; code: string }> {
@@ -2086,8 +2718,17 @@ export const actions = {
         .where(eq(schema.tickets.id, args.ticketId));
       const t = rows[0];
       if (!t) throw new Error("Ticket not found.");
-      if (t.buyerAccountId !== null && t.buyerAccountId !== profile.accountId) {
-        throw new Error("That ticket belongs to another member.");
+      // Security fix chain 2026-11-29 (H4): same ownership rule as
+      // refundTicket — the buyer's account, or the door code for a
+      // ticket with no owner.
+      if (t.buyerAccountId !== null) {
+        if (t.buyerAccountId !== profile.accountId) {
+          throw new Error("That ticket belongs to another member.");
+        }
+      } else if (
+        args.ticketCode.trim().toUpperCase() !== t.code.trim().toUpperCase()
+      ) {
+        throw new Error("That ticket has no signed-in owner, so its door code is the proof. Enter the code to resell it.");
       }
       if (t.status !== "valid") throw new Error("Only a valid ticket can be resold.");
       if (args.priceTari > t.priceLockedTari) {
@@ -2115,16 +2756,30 @@ export const actions = {
     input: z.object({
       ticketId: z.number().int().positive(),
       priceTari: z.number().min(0).max(1000000),
+      // See refundTicket: a ticket with no signed-in owner is proved
+      // by its door code.
+      ticketCode: z.string().trim().max(40).optional().default(""),
     }),
     response: z.object({ ok: z.literal(true), id: z.number() }),
     async handler(db, args, ctx): Promise<{ ok: true; id: number }> {
-      await requireSessionProfile(db, ctx); // Audit 2026-11-25: signed in members only.
+      const profile = await requireSessionProfile(db, ctx); // Audit 2026-11-25: signed in members only.
       const rows = await db
         .select()
         .from(schema.tickets)
         .where(eq(schema.tickets.id, args.ticketId));
       const t = rows[0];
       if (!t) throw new Error("Ticket not found.");
+      // Security fix chain 2026-11-29 (H5): only the ticket's owner
+      // can list it — any signed-in member used to be able to.
+      if (t.buyerAccountId !== null) {
+        if (t.buyerAccountId !== profile.accountId) {
+          throw new Error("That ticket belongs to another member.");
+        }
+      } else if (
+        args.ticketCode.trim().toUpperCase() !== t.code.trim().toUpperCase()
+      ) {
+        throw new Error("That ticket has no signed-in owner, so its door code is the proof. Enter the code to list it.");
+      }
       if (t.status !== "valid") {
         throw new Error("Only a valid ticket can go on the resale market.");
       }
@@ -2237,7 +2892,11 @@ export const actions = {
     }),
     response: z.object({ ok: z.literal(true), code: z.string() }),
     async handler(db, args, ctx): Promise<{ ok: true; code: string }> {
-      await requireSessionProfile(db, ctx); // Audit 2026-11-25: signed in members only.
+      const profile = await requireSessionProfile(db, ctx); // Audit 2026-11-25: signed in members only.
+      if (profile.accountId === null) {
+        throw new Error("Sign in first, then buy a resale ticket.");
+      }
+      const buyerName = profile.displayName.trim() || args.buyerName;
       const rows = await db
         .select()
         .from(schema.resaleListings)
@@ -2246,12 +2905,6 @@ export const actions = {
       if (!listing) throw new Error("That listing is no longer there.");
       if (listing.status !== "open") {
         throw new Error("That listing has already gone.");
-      }
-      if (
-        args.buyerName.trim().toLowerCase() ===
-        listing.sellerName.trim().toLowerCase()
-      ) {
-        throw new Error("That is your own listing. Cancel it if you want the ticket back.");
       }
       const tix = await db
         .select()
@@ -2265,23 +2918,58 @@ export const actions = {
           .where(eq(schema.resaleListings.id, listing.id));
         throw new Error("That ticket is no longer valid, so the listing has been closed.");
       }
+      // Security fix chain 2026-11-29 (M13): the self-buy check is by
+      // account id, not a display-name string the buyer controls.
+      if (t.buyerAccountId !== null && t.buyerAccountId === profile.accountId) {
+        throw new Error("That is your own listing. Cancel it if you want the ticket back.");
+      }
+      if (
+        t.buyerAccountId === null &&
+        t.holderName.trim().toLowerCase() === buyerName.trim().toLowerCase()
+      ) {
+        throw new Error("That is your own listing. Cancel it if you want the ticket back.");
+      }
       if (listing.priceTari > t.priceLockedTari) {
         throw new Error("That listing sits above the price paid, so it cannot be sold.");
       }
       const newCode = code("DL");
-      await db
-        .update(schema.tickets)
-        .set({
-          status: "resold",
-          holderName: args.buyerName,
-          resalePrice: listing.priceTari,
-          code: newCode,
-        })
-        .where(eq(schema.tickets.id, t.id));
-      await db
-        .update(schema.resaleListings)
-        .set({ status: "sold", buyerName: args.buyerName, soldAt: new Date() })
-        .where(eq(schema.resaleListings.id, listing.id));
+      // Security fix chain 2026-11-29 (M13): the ticket move and the
+      // listing close run in ONE transaction, and ownership actually
+      // transfers — the ticket's buyer becomes the buyer, under a
+      // fresh code, at the listed price. The old code updated the two
+      // rows separately and never moved buyerAccountId, so the buyer
+      // never owned the ticket. Both updates are conditional: if
+      // either row moved under us, the whole sale rolls back.
+      const outcome = await db.transaction(async (tx) => {
+        const moved = await tx
+          .update(schema.tickets)
+          .set({
+            status: "valid",
+            holderName: buyerName,
+            buyerAccountId: profile.accountId,
+            resalePrice: listing.priceTari,
+            code: newCode,
+          })
+          .where(
+            and(eq(schema.tickets.id, t.id), eq(schema.tickets.status, "valid")),
+          )
+          .returning({ id: schema.tickets.id });
+        if (moved.length === 0) return false;
+        const closed = await tx
+          .update(schema.resaleListings)
+          .set({ status: "sold", buyerName, soldAt: new Date() })
+          .where(
+            and(
+              eq(schema.resaleListings.id, listing.id),
+              eq(schema.resaleListings.status, "open"),
+            ),
+          )
+          .returning({ id: schema.resaleListings.id });
+        return closed.length > 0;
+      });
+      if (!outcome) {
+        throw new Error("That listing has already gone.");
+      }
       ctx.invalidateQueries();
       return { ok: true, code: newCode };
     },
@@ -2289,10 +2977,15 @@ export const actions = {
 
   cancelResaleListing: {
     description: "Takes an open resale listing off the market. The ticket stays with its holder.",
-    input: z.object({ listingId: z.number().int().positive() }),
+    input: z.object({
+      listingId: z.number().int().positive(),
+      // See refundTicket: a ticket with no signed-in owner is proved
+      // by its door code.
+      ticketCode: z.string().trim().max(40).optional().default(""),
+    }),
     response: z.object({ ok: z.literal(true) }),
     async handler(db, args, ctx): Promise<{ ok: true }> {
-      await requireSessionProfile(db, ctx); // Audit 2026-11-25: signed in members only.
+      const profile = await requireSessionProfile(db, ctx); // Audit 2026-11-25: signed in members only.
       const rows = await db
         .select()
         .from(schema.resaleListings)
@@ -2301,6 +2994,24 @@ export const actions = {
       if (!listing) throw new Error("That listing is no longer there.");
       if (listing.status !== "open") {
         throw new Error("That listing has already closed.");
+      }
+      // Security fix chain 2026-11-29 (H5): only the ticket's owner
+      // can cancel its listing — any signed-in member used to be able to.
+      const tix = await db
+        .select()
+        .from(schema.tickets)
+        .where(eq(schema.tickets.id, listing.ticketId));
+      const t = tix[0];
+      if (t) {
+        if (t.buyerAccountId !== null) {
+          if (t.buyerAccountId !== profile.accountId) {
+            throw new Error("That listing belongs to another member.");
+          }
+        } else if (
+          args.ticketCode.trim().toUpperCase() !== t.code.trim().toUpperCase()
+        ) {
+          throw new Error("That listing has no signed-in owner, so its door code is the proof. Enter the code to cancel it.");
+        }
       }
       await db
         .update(schema.resaleListings)
@@ -2328,7 +3039,32 @@ export const actions = {
       holderName: string;
       collectibleMinted: boolean;
     }> {
-      await requireSessionProfile(db, ctx); // Audit 2026-11-25: signed in members only.
+      const profile = await requireSessionProfile(db, ctx); // Audit 2026-11-25: signed in members only.
+      const evs = await db
+        .select()
+        .from(schema.events)
+        .where(eq(schema.events.id, args.eventId));
+      const ev = evs[0];
+      if (!ev) {
+        return { result: "invalid", holderName: "", collectibleMinted: false };
+      }
+      // Security fix chain 2026-11-29 (H11): only the event's
+      // organiser (or the admin) runs the door. Any signed-in member
+      // used to be able to burn anyone's ticket with its code.
+      await requireEventOrganiser(db, ctx, ev);
+      // H11/M1: a door code is a bearer credential, so guessing is
+      // throttled per door account.
+      checkActionRateLimit(
+        `checkin:${profile.accountId}`,
+        60,
+        60 * 1000,
+        "Too many scans. Wait a minute and try again.",
+      );
+      // Security fix chain 2026-11-29 (M7): the door only runs for a
+      // live event.
+      if (ev.status !== "live") {
+        return { result: "invalid", holderName: "", collectibleMinted: false };
+      }
       const clean = args.ticketCode.trim().toUpperCase();
       const rows = await db
         .select()
@@ -2350,11 +3086,26 @@ export const actions = {
             "We could not find a ticket with that code for this event, so nothing was queued. Please check the code and try again.",
           );
         }
-        await db.insert(schema.offlineQueue).values({
-          eventId: args.eventId,
-          ticketCode: clean,
-          result: "queued",
-        });
+        // Security fix chain 2026-11-29 (M6): one queued row per
+        // (event, code) — scanning the same code twice while it is
+        // already queued is a no-op, not a second row.
+        const alreadyQueued = await db
+          .select()
+          .from(schema.offlineQueue)
+          .where(
+            and(
+              eq(schema.offlineQueue.eventId, args.eventId),
+              eq(schema.offlineQueue.ticketCode, clean),
+              eq(schema.offlineQueue.result, "queued"),
+            ),
+          );
+        if (!alreadyQueued[0]) {
+          await db.insert(schema.offlineQueue).values({
+            eventId: args.eventId,
+            ticketCode: clean,
+            result: "queued",
+          });
+        }
         ctx.invalidateQueries();
         return { result: "queued", holderName: "", collectibleMinted: false };
       }
@@ -2368,6 +3119,13 @@ export const actions = {
           holderName: doorName,
           collectibleMinted: false,
         };
+      }
+      // Security fix chain 2026-11-29 (M7): a resold ticket is a live
+      // ticket under a new holder, so it checks in like a valid one.
+      // The old code only accepted "valid", so every resold ticket
+      // read as "already used" at the door.
+      if (t.status !== "valid" && t.status !== "resold") {
+        return { result: "invalid", holderName: "", collectibleMinted: false };
       }
       // Audit 2026-11-25: the status update is conditional on the
       // ticket still being valid, so two simultaneous scans of one
@@ -2386,7 +3144,7 @@ export const actions = {
           .where(
             and(
               eq(schema.tickets.id, t.id),
-              eq(schema.tickets.status, "valid"),
+              inArray(schema.tickets.status, ["valid", "resold"]),
             ),
           )
           .returning({ id: schema.tickets.id });
@@ -2436,7 +3194,14 @@ export const actions = {
       ),
     }),
     async handler(db, args, ctx) {
-      await requireSessionProfile(db, ctx); // Audit 2026-11-25: signed in members only.
+      const evs = await db
+        .select()
+        .from(schema.events)
+        .where(eq(schema.events.id, args.eventId));
+      if (!evs[0]) throw new Error("That event does not exist.");
+      // Security fix chain 2026-11-29 (H11): syncing the door queue
+      // is a door action — organiser only.
+      await requireEventOrganiser(db, ctx, evs[0]);
       const queued = await db
         .select()
         .from(schema.offlineQueue)
@@ -2460,33 +3225,36 @@ export const actions = {
           );
         const t = rows[0];
         let result = "invalid";
-        if (t && t.status === "valid") {
-          const synced = await db
-            .update(schema.tickets)
-            .set({ status: "checked_in", checkedInAt: new Date() })
-            .where(
-              and(eq(schema.tickets.id, t.id), eq(schema.tickets.status, "valid")),
-            )
-            .returning({ id: schema.tickets.id });
-          if (synced.length === 0) {
-            result = "already used";
-            await db
-              .update(schema.offlineQueue)
-              .set({ result, syncedAt: new Date() })
-              .where(eq(schema.offlineQueue.id, q.id));
-            results.push({ ticketCode: q.ticketCode, result });
-            continue;
-          }
-          const evs = await db
-            .select()
-            .from(schema.events)
-            .where(eq(schema.events.id, args.eventId));
-          await db.insert(schema.collectibles).values({
-            ticketId: t.id,
-            eventId: args.eventId,
-            name: `${evs[0]?.title ?? "Event"} · Proof of Attendance`,
+        if (t && (t.status === "valid" || t.status === "resold")) {
+          // Security fix chain 2026-11-29 (M6): the status update and
+          // the collectible insert run in ONE transaction with the
+          // same dup guard as checkIn, so a crash between them cannot
+          // lose the collectible or mint a second one.
+          result = await db.transaction(async (tx) => {
+            const synced = await tx
+              .update(schema.tickets)
+              .set({ status: "checked_in", checkedInAt: new Date() })
+              .where(
+                and(
+                  eq(schema.tickets.id, t.id),
+                  inArray(schema.tickets.status, ["valid", "resold"]),
+                ),
+              )
+              .returning({ id: schema.tickets.id });
+            if (synced.length === 0) return "already used";
+            const existing = await tx
+              .select()
+              .from(schema.collectibles)
+              .where(eq(schema.collectibles.ticketId, t.id));
+            if (existing.length === 0) {
+              await tx.insert(schema.collectibles).values({
+                ticketId: t.id,
+                eventId: args.eventId,
+                name: `${evs[0]?.title ?? "Event"} · Proof of Attendance`,
+              });
+            }
+            return "valid, checked in on sync, collectible minted";
           });
-          result = "valid, checked in on sync, collectible minted";
         } else if (t && t.status === "checked_in") {
           result = "already used";
         } else if (t && t.status === "refunded") {
@@ -2517,7 +3285,14 @@ export const actions = {
       ),
     }),
     async handler(db, args, ctx) {
-      await requireSessionProfile(db, ctx); // Audit 2026-11-25: signed in members only.
+      // Security fix chain 2026-11-29 (H11): the offline queue is a
+      // door record — organiser only.
+      const evs = await db
+        .select()
+        .from(schema.events)
+        .where(eq(schema.events.id, args.eventId));
+      if (!evs[0]) throw new Error("That event does not exist.");
+      await requireEventOrganiser(db, ctx, evs[0]);
       const rows = await db
         .select()
         .from(schema.offlineQueue)
@@ -2601,20 +3376,40 @@ export const actions = {
         .select()
         .from(schema.tickets)
         .where(eq(schema.tickets.status, "checked_in"));
+      // Security fix chain 2026-11-29 (H10): holders are keyed by
+      // ACCOUNT id, not by display name. A display name is
+      // user-controlled and non-unique, so renaming to a victim's name
+      // used to claim their XP, quests and Soon. Tickets with no
+      // signed-in owner (guest/claim/split mints from before this
+      // fix) keep the legacy name key.
       const byHolder = new Map<
         string,
-        { name: string; dates: Date[] }
+        { name: string; dates: Date[]; accountId: number | null }
       >();
       for (const t of tix) {
         if (!t.checkedInAt) continue;
-        const key = t.holderName.trim().toLowerCase();
-        if (!key) continue;
+        const key =
+          t.buyerAccountId !== null
+            ? `acc:${t.buyerAccountId}`
+            : `name:${t.holderName.trim().toLowerCase()}`;
+        if (t.buyerAccountId === null && !t.holderName.trim()) continue;
         const entry = byHolder.get(key) ?? {
           name: t.holderName.trim(),
           dates: [],
+          accountId: t.buyerAccountId,
         };
         entry.dates.push(t.checkedInAt);
         byHolder.set(key, entry);
+      }
+      // Resolve account-keyed rows to the member's current profile
+      // name, so a rename neither splits nor steals a leaderboard row.
+      for (const entry of byHolder.values()) {
+        if (entry.accountId !== null) {
+          const prof = await getProfileRowForAccount(db, entry.accountId);
+          if (prof && prof.displayName.trim()) {
+            entry.name = prof.displayName.trim();
+          }
+        }
       }
       const board = Array.from(byHolder.values())
         .map((e) => ({ name: e.name, ...holderGameStats(e.dates) }))
@@ -2629,7 +3424,11 @@ export const actions = {
       } catch {
         profile = null;
       }
-      const myKey = (profile?.displayName ?? "").trim().toLowerCase();
+      const myKey = profile
+        ? profile.accountId !== null
+          ? `acc:${profile.accountId}`
+          : `name:${profile.displayName.trim().toLowerCase()}`
+        : null;
       const mine = myKey ? byHolder.get(myKey) : undefined;
       const myStats = holderGameStats(mine?.dates ?? []);
       const myFrame = profile?.frame ?? "none";
@@ -2678,23 +3477,29 @@ export const actions = {
       ok: true;
       frame: "none" | "bronze" | "silver" | "gold" | "vip";
     }> {
-      await requireSessionProfile(db, ctx); // Audit 2026-11-25: signed in members only.
+      // Security fix chain 2026-11-29 (H10): progress is counted from
+      // the CLAIMANT's own check-ins, by account id — the old code
+      // read the shared profile row and matched by display name, so
+      // renaming to a frequent attendee's name claimed their rewards.
+      // The frame is set on the caller's OWN profile row, not id 1.
       const quest = QUESTS.find((q) => q.id === args.questId);
       if (!quest) throw new Error("That quest is not on the board.");
-      const profile = await getProfileRow(db);
-      if (!profile || !profile.displayName) {
+      const profile = await requireSessionProfile(db, ctx); // Audit 2026-11-25: signed in members only.
+      if (!profile || !profile.displayName || profile.accountId === null) {
         throw new Error("Join first, then your check ins start counting.");
       }
       const tix = await db
         .select()
         .from(schema.tickets)
         .where(eq(schema.tickets.status, "checked_in"));
-      const myKey = profile.displayName.trim().toLowerCase();
       const dates = tix
         .filter(
           (t) =>
             t.checkedInAt !== null &&
-            t.holderName.trim().toLowerCase() === myKey,
+            (t.buyerAccountId !== null
+              ? t.buyerAccountId === profile.accountId
+              : t.holderName.trim().toLowerCase() ===
+                profile.displayName.trim().toLowerCase()),
         )
         .map((t) => t.checkedInAt as Date);
       const stats = holderGameStats(dates);
@@ -2711,7 +3516,7 @@ export const actions = {
         await db
           .update(schema.profiles)
           .set({ frame: quest.frame, updatedAt: new Date() })
-          .where(eq(schema.profiles.id, 1));
+          .where(eq(schema.profiles.id, profile.id));
         ctx.invalidateQueries();
         return { ok: true, frame: quest.frame };
       }
@@ -2728,10 +3533,15 @@ export const actions = {
       claimedAt: z.string().nullable(),
       totalClaimed: z.number(),
     }),
-    async handler(db, _args, _ctx) {
+    async handler(db, _args, ctx) {
       const claims = await db.select().from(schema.soonCollectibles);
-      const profile = await getProfileRow(db);
-      if (!profile || profile.accountId === null) {
+      // Security fix chain 2026-11-29 (H10 + L5): Soon state is read
+      // for the CALLER's session, by account id — the old code read
+      // the shared profile row, so an anonymous caller saw another
+      // member's eligibility and claim state, and a rename could
+      // steal a claim.
+      const resolved = await resolveSession(db, ctx);
+      if (!resolved || resolved.profile.accountId === null) {
         return {
           eligible: false,
           claimed: false,
@@ -2739,17 +3549,18 @@ export const actions = {
           totalClaimed: claims.length,
         };
       }
-      const myKey = profile.displayName.trim().toLowerCase();
+      const profile = resolved.profile;
       const myClaim = claims.find(
-        (c) =>
-          c.accountId === profile.accountId ||
-          c.holderName.trim().toLowerCase() === myKey,
+        (c) => c.accountId === profile.accountId,
       );
       const tix = await db.select().from(schema.tickets);
       const eligible = tix.some(
         (t) =>
-          t.holderName.trim().toLowerCase() === myKey &&
-          t.status !== "refunded",
+          t.status !== "refunded" &&
+          (t.buyerAccountId !== null
+            ? t.buyerAccountId === profile.accountId
+            : t.holderName.trim().toLowerCase() ===
+              profile.displayName.trim().toLowerCase()),
       );
       return {
         eligible,
@@ -2769,8 +3580,11 @@ export const actions = {
       claimedAt: z.string(),
     }),
     async handler(db, _args, ctx): Promise<{ ok: true; name: string; claimedAt: string }> {
-      await requireSessionProfile(db, ctx); // Audit 2026-11-25: signed in members only.
-      const profile = await getProfileRow(db);
+      // Security fix chain 2026-11-29 (H10): eligibility and the
+      // one-claim check are by account id — the old code matched by
+      // display name, so renaming to a holder's name claimed their
+      // Soon. Ownerless tickets keep the legacy name fallback.
+      const profile = await requireSessionProfile(db, ctx); // Audit 2026-11-25: signed in members only.
       if (!profile || profile.accountId === null) {
         throw new Error("Join first, hold a ticket, then Soon is yours to claim.");
       }
@@ -2779,7 +3593,8 @@ export const actions = {
       const already = claims.find(
         (c) =>
           c.accountId === profile.accountId ||
-          c.holderName.trim().toLowerCase() === myKey,
+          (c.accountId === null &&
+            c.holderName.trim().toLowerCase() === myKey),
       );
       if (already) {
         throw new Error("You already hold your Soon. One each, that is the whole point of a limited edition.");
@@ -2787,8 +3602,10 @@ export const actions = {
       const tix = await db.select().from(schema.tickets);
       const mine = tix.find(
         (t) =>
-          t.holderName.trim().toLowerCase() === myKey &&
-          t.status !== "refunded",
+          t.status !== "refunded" &&
+          (t.buyerAccountId !== null
+            ? t.buyerAccountId === profile.accountId
+            : t.holderName.trim().toLowerCase() === myKey),
       );
       if (!mine) {
         throw new Error("Soon goes to ticket holders. Buy, claim or split a ticket first, then come back and claim.");
@@ -2951,21 +3768,38 @@ export const actions = {
         }),
       ),
     }),
-    async handler(db, args, _ctx) {
+    async handler(db, args, ctx) {
       const rows = await db
         .select()
         .from(schema.going)
         .where(eq(schema.going.eventId, args.eventId));
+      // Security fix chain 2026-11-29 (H7): a "going" row is labelled
+      // with ITS owner's name, not the shared profile row's — the old
+      // code showed every self-going row under whoever last signed in
+      // on this device. Rows written before this fix carry no account
+      // id and keep the legacy shared-row name.
+      const resolved = await resolveSession(db, ctx);
       const profile = await getProfileRow(db);
       const out: { friendId: number | null; isSelf: boolean; name: string }[] =
         [];
       for (const g of rows) {
         if (g.isSelf === 1) {
-          out.push({
-            friendId: null,
-            isSelf: true,
-            name: profile?.displayName || "You",
-          });
+          if (g.accountId !== null) {
+            const owner = await getProfileRowForAccount(db, g.accountId);
+            out.push({
+              friendId: null,
+              isSelf:
+                resolved !== null &&
+                resolved.profile.accountId === g.accountId,
+              name: owner?.displayName?.trim() || "A member",
+            });
+          } else {
+            out.push({
+              friendId: null,
+              isSelf: true,
+              name: profile?.displayName || "You",
+            });
+          }
         } else if (g.friendId != null) {
           const fr = await db
             .select()
@@ -2990,21 +3824,32 @@ export const actions = {
     }),
     response: z.object({ ok: z.literal(true) }),
     async handler(db, args, ctx): Promise<{ ok: true }> {
-      await requireSessionProfile(db, ctx); // Audit 2026-11-25: signed in members only.
+      const profile = await requireSessionProfile(db, ctx); // Audit 2026-11-25: signed in members only.
       const rows = await db
         .select()
         .from(schema.going)
         .where(eq(schema.going.eventId, args.eventId));
+      // Security fix chain 2026-11-29 (M8 follow-on, found by the
+      // regression test): a going row belongs to the member who set
+      // it. The old match ignored the account entirely, so two
+      // members' self-going rows collided and new rows carried no
+      // account id at all — deleteAccount could never attribute them.
+      // Rows written before this fix have accountId NULL and cannot
+      // be attributed, so they never match anyone; the caller gets
+      // their own stamped row instead.
       const match = rows.find((g) =>
         args.isSelf
-          ? g.isSelf === 1
-          : g.isSelf === 0 && g.friendId === args.friendId,
+          ? g.isSelf === 1 && g.accountId === profile.accountId
+          : g.isSelf === 0 &&
+              g.friendId === args.friendId &&
+              g.accountId === profile.accountId,
       );
       if (args.going && !match) {
         await db.insert(schema.going).values({
           eventId: args.eventId,
           friendId: args.isSelf ? null : args.friendId,
           isSelf: args.isSelf ? 1 : 0,
+          accountId: profile.accountId,
         });
       } else if (!args.going && match) {
         await db.delete(schema.going).where(eq(schema.going.id, match.id));
@@ -3022,34 +3867,8 @@ export const actions = {
       isOrganiser: z.boolean(),
       holdsTicket: z.boolean(),
     }),
-    async handler(db, args, _ctx) {
-      const evs = await db
-        .select()
-        .from(schema.events)
-        .where(eq(schema.events.id, args.eventId));
-      const ev = evs[0];
-      if (!ev) return { canChat: false, isOrganiser: false, holdsTicket: false };
-      const profile = await getProfileRow(db);
-      const isOrganiser =
-        profile != null &&
-        profile.displayName.trim().toLowerCase() ===
-          ev.organiserName.trim().toLowerCase();
-      const tix = await db
-        .select()
-        .from(schema.tickets)
-        .where(eq(schema.tickets.eventId, args.eventId));
-      const holdsTicket = tix.some(
-        (t) =>
-          profile != null &&
-          t.holderName.trim().toLowerCase() ===
-            profile.displayName.trim().toLowerCase() &&
-          t.status !== "refunded",
-      );
-      return {
-        canChat: isOrganiser || holdsTicket,
-        isOrganiser,
-        holdsTicket,
-      };
+    async handler(db, args, ctx) {
+      return checkChatAccess(db, args.eventId, ctx);
     },
   },
 
@@ -3068,7 +3887,13 @@ export const actions = {
         }),
       ),
     }),
-    async handler(db, args, _ctx) {
+    async handler(db, args, ctx) {
+      // Security fix chain 2026-11-29 (H3): the group chat is
+      // holders-only — an anonymous caller reads nothing.
+      const access = await checkChatAccess(db, args.eventId, ctx);
+      if (!access.canChat) {
+        throw new Error("That chat is for ticket holders and the organiser only.");
+      }
       const rows = await db
         .select()
         .from(schema.messages)
@@ -3097,9 +3922,17 @@ export const actions = {
     }),
     response: z.object({ id: z.number() }),
     async handler(db, args, ctx) {
-      await requireSessionProfile(db, ctx); // Audit 2026-11-25: signed in members only.
-      const profile = await getProfileRow(db);
-      if (!profile || !profile.displayName) {
+      // Security fix chain 2026-11-29 (H3): posting needs chat
+      // access too — a signed-in non-holder cannot post — and the
+      // organiser flag is derived server-side. The old code trusted
+      // the client's `asOrganiser`, so anyone could post as organiser.
+      // The author is the CALLER's own profile, not the shared row.
+      const profile = await requireSessionProfile(db, ctx); // Audit 2026-11-25: signed in members only.
+      const access = await checkChatAccess(db, args.eventId, ctx);
+      if (!access.canChat) {
+        throw new Error("That chat is for ticket holders and the organiser only.");
+      }
+      if (!profile.displayName) {
         throw new Error("Set up your profile first so the chat knows your name.");
       }
       const inserted = await db
@@ -3107,7 +3940,7 @@ export const actions = {
         .values({
           eventId: args.eventId,
           author: profile.displayName,
-          authorKind: args.asOrganiser ? "organiser" : "you",
+          authorKind: access.isOrganiser ? "organiser" : "you",
           body: args.body,
           kind: args.kind,
         })
@@ -3131,12 +3964,28 @@ export const actions = {
     }),
     response: z.object({ id: z.number() }),
     async handler(db, args, ctx) {
+      // Security fix chain 2026-11-29 (C4): creating a split used to
+      // need no session and never checked the event existed. Only a
+      // signed-in member can create one, for a real live event, and
+      // the ticket type must belong to that event.
+      await requireSessionProfile(db, ctx);
       const types = await db
         .select()
         .from(schema.ticketTypes)
         .where(eq(schema.ticketTypes.id, args.ticketTypeId));
       const type = types[0];
       if (!type) throw new Error("That ticket type no longer exists.");
+      const evs = await db
+        .select()
+        .from(schema.events)
+        .where(eq(schema.events.id, args.eventId));
+      const ev = evs[0];
+      if (!ev) throw new Error("That event does not exist.");
+      if (type.eventId !== ev.id) throw new Error("That ticket type does not belong to that event.");
+      if (ev.status !== "live") throw new Error("That event is not on sale right now.");
+      if ((ev.componentAddress ?? "") !== "") {
+        throw new Error("That event lives on Tari, so its tickets can only come from a real on-chain payment, not a split.");
+      }
       const total = type.priceTari * args.quantity;
       const per = total / args.payerNames.length;
       const inserted = await db
@@ -3233,12 +4082,30 @@ export const actions = {
       completed: z.boolean(),
     }),
     async handler(db, args, ctx): Promise<{ ok: true; completed: boolean }> {
+      // Security fix chain 2026-11-29 (C4): paying a share used to
+      // need no session — any enumerable share id could be flipped to
+      // paid by anyone, minting tickets with no payment. Only the
+      // named payer, signed in as that name, can pay their own share.
+      // Split shares are app-ledger promises, not verified Tari
+      // payments: no payment rail exists for them, so this fix binds
+      // the payer and enforces capacity and event-live — it does not
+      // pretend a payment was verified. See the fix-chain report.
+      const profile = await requireSessionProfile(db, ctx);
+      if (profile.accountId === null) {
+        throw new Error("Sign in first, then pay a share.");
+      }
       const shares = await db
         .select()
         .from(schema.splitShares)
         .where(eq(schema.splitShares.id, args.shareId));
       const share = shares[0];
       if (!share) throw new Error("That share was not found.");
+      if (
+        share.payerName.trim().toLowerCase() !==
+        profile.displayName.trim().toLowerCase()
+      ) {
+        throw new Error("That share belongs to another member.");
+      }
       if (share.paid === 1) return { ok: true, completed: false };
       const splitsRows = await db
         .select()
@@ -3261,10 +4128,23 @@ export const actions = {
           "This split buy has run out of time. No ticket was made and no share counts. Start a new split buy instead.",
         );
       }
+      const evs = await db
+        .select()
+        .from(schema.events)
+        .where(eq(schema.events.id, split.eventId));
+      const ev = evs[0];
+      if (!ev || ev.status !== "live") {
+        throw new Error("That event is not on sale right now.");
+      }
+      if ((ev.componentAddress ?? "") !== "") {
+        throw new Error("That event lives on Tari, so its tickets can only come from a real on-chain payment, not a split.");
+      }
       await db
         .update(schema.splitShares)
-        .set({ paid: 1 })
-        .where(eq(schema.splitShares.id, share.id));
+        .set({ paid: 1, paidByAccountId: profile.accountId })
+        .where(
+          and(eq(schema.splitShares.id, share.id), eq(schema.splitShares.paid, 0)),
+        );
       const all = await db
         .select()
         .from(schema.splitShares)
@@ -3277,24 +4157,51 @@ export const actions = {
           .where(eq(schema.ticketTypes.id, split.ticketTypeId));
         const type = types[0];
         if (type) {
-          for (const s of all) {
-            await db.insert(schema.tickets).values({
-              eventId: split.eventId,
-              ticketTypeId: type.id,
-              code: code("DL"),
-              holderName: s.payerName,
-              source: "split",
-              priceLockedTari: s.amountTari,
-              fiatLocked: type.fiatLabel,
-              status: "valid",
-            });
-          }
+          // One transaction, owned by whoever flips the split to
+          // complete first: the conditional flip runs before any
+          // ticket is minted, so two simultaneous final payments
+          // cannot mint twice, and the capacity check runs inside
+          // the same transaction.
+          completed = await db.transaction(async (tx) => {
+            const flipped = await tx
+              .update(schema.splits)
+              .set({ status: "complete" })
+              .where(
+                and(
+                  eq(schema.splits.id, split.id),
+                  eq(schema.splits.status, "open"),
+                ),
+              )
+              .returning({ id: schema.splits.id });
+            if (flipped.length === 0) return false;
+            const sold = await tx
+              .select()
+              .from(schema.tickets)
+              .where(eq(schema.tickets.ticketTypeId, type.id));
+            if (
+              sold.filter((t) => t.status !== "refunded").length + all.length >
+              type.quantity
+            ) {
+              throw new Error("That ticket type is sold out.");
+            }
+            for (const s of all) {
+              await tx.insert(schema.tickets).values({
+                eventId: split.eventId,
+                ticketTypeId: type.id,
+                code: code("DL"),
+                holderName: s.payerName,
+                source: "split",
+                priceLockedTari: s.amountTari,
+                fiatLocked: type.fiatLabel,
+                status: "valid",
+                // Shares paid before this fix carry no payer account;
+                // those tickets keep a null owner like before.
+                buyerAccountId: s.paidByAccountId ?? null,
+              });
+            }
+            return true;
+          });
         }
-        await db
-          .update(schema.splits)
-          .set({ status: "complete" })
-          .where(eq(schema.splits.id, split.id));
-        completed = true;
       }
       ctx.invalidateQueries();
       return { ok: true, completed };
@@ -3469,6 +4376,9 @@ export const actions = {
     }),
     response: z.object({ ok: z.literal(true) }),
     async handler(db, args, ctx): Promise<{ ok: true }> {
+      // Security fix chain 2026-11-29 (L9): the shared checklist is
+      // a write — it needs a session, like every other write.
+      await requireSessionProfile(db, ctx);
       const rows = await db
         .select()
         .from(schema.checklist)
@@ -3510,6 +4420,17 @@ export const actions = {
       ),
     }),
     async handler(_db, _args, _ctx) {
+      // Security fix chain 2026-11-29 (M10): the server is an
+      // unauthenticated proxy to the Tari indexer here, with a 9s
+      // timeout per fetch — without a cap one caller can hold the
+      // server's outbound capacity. Best-effort in-memory global cap
+      // (see checkActionRateLimit).
+      checkActionRateLimit(
+        "indexer-status:global",
+        30,
+        60 * 1000,
+        "Too many status checks. Wait a minute and try again.",
+      );
       const bases: { network: string; baseUrl: string }[] = [
         { network: "mainnet", baseUrl: "https://indexer-a.ootle.tari.com" },
         { network: "esmeralda", baseUrl: "https://ootle-indexer-a.tari.com" },
@@ -3612,6 +4533,15 @@ export const actions = {
       checkedAt: z.string(),
     }),
     async handler(_db, args, _ctx) {
+      // Security fix chain 2026-11-29 (M10): same indexer-proxy cap
+      // as getIndexerStatus — one pre-flight per event creation is
+      // plenty; 10 a minute leaves headroom for retries.
+      checkActionRateLimit(
+        "dry-run-create-event:global",
+        10,
+        60 * 1000,
+        "Too many pre-flight checks. Wait a minute and try again.",
+      );
       const checkedAt = new Date().toISOString();
       const fail = (reason: string, currentEpoch: number | null = null) => ({
         passed: false,
@@ -3739,6 +4669,13 @@ export const actions = {
       summary: z.string(),
     }),
     async handler(_db, args, _ctx) {
+      // Security fix chain 2026-11-29 (M10): indexer-proxy cap.
+      checkActionRateLimit(
+        "lookup:global",
+        30,
+        60 * 1000,
+        "Too many lookups. Wait a minute and try again.",
+      );
       const base =
         args.network === "mainnet"
           ? "https://indexer-a.ootle.tari.com"
@@ -3797,6 +4734,13 @@ export const actions = {
       summary: z.string(),
     }),
     async handler(_db, args, _ctx) {
+      // Security fix chain 2026-11-29 (M10): indexer-proxy cap.
+      checkActionRateLimit(
+        "lookup:global",
+        30,
+        60 * 1000,
+        "Too many lookups. Wait a minute and try again.",
+      );
       const base =
         args.network === "mainnet"
           ? "https://indexer-a.ootle.tari.com"
@@ -3858,6 +4802,13 @@ export const actions = {
       summary: z.string(),
     }),
     async handler(_db, args, _ctx) {
+      // Security fix chain 2026-11-29 (M10): indexer-proxy cap.
+      checkActionRateLimit(
+        "lookup:global",
+        30,
+        60 * 1000,
+        "Too many lookups. Wait a minute and try again.",
+      );
       const base =
         args.network === "mainnet"
           ? "https://indexer-a.ootle.tari.com"
@@ -3900,12 +4851,17 @@ export const actions = {
         throw new Error("Email is not configured yet");
       }
       const email = args.email.toLowerCase();
+      // Security fix chain 2026-11-29 (M5): whether an email has an
+      // account is NOT leaked. An address that already has an account
+      // gets the same ok answer with no code sent, so an attacker
+      // cannot enumerate members by trying addresses.
       const existingEmail = await db.select().from(schema.accounts).where(eq(schema.accounts.email, email));
-      if (existingEmail[0]) throw new Error("That email already has an account. Use Login with your user tag and PIN instead.");
+      if (existingEmail[0]) return { ok: true, expiresInMinutes: 10 };
       // Audit 2026-11-25: no limit here meant anyone could flood any
       // inbox and drain the 300/day Brevo allowance in minutes.
       checkEmailCodeRateLimit(email);
-      recordEmailCodeRequest(email);
+      // M5: the global daily cap is checked before sending.
+      checkEmailSendCap();
       const value = sixDigitCode();
       const codeHash = await hashEmailCode(email, value);
       const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
@@ -3927,6 +4883,11 @@ export const actions = {
           .where(eq(schema.emailVerifications.email, email));
         throw e;
       }
+      // M5: the request is only recorded AFTER the email actually
+      // went out. The old code recorded it before sending, so a
+      // failed send still burned one of the 3 hourly tries.
+      recordEmailCodeRequest(email);
+      recordEmailSend();
       return { ok: true, expiresInMinutes: 10 };
     },
   },
@@ -3973,12 +4934,33 @@ export const actions = {
       if (!row) throw new Error("No code is waiting for that email. Go back and send a new code.");
       if (row.expiresAt.getTime() < Date.now()) throw new Error("That code has expired. Send a new one and try again.");
       if (row.attempts >= 5) throw new Error("Too many wrong tries for that code. Send a new one and try again.");
+      // Security fix chain 2026-11-29 (M4): the attempt is counted
+      // ATOMICALLY — `attempts = attempts + 1 WHERE attempts < 5` —
+      // before the code is checked, so two simultaneous guesses cannot
+      // both slip under the 5-try limit. The old code read the count,
+      // compared, then wrote it back, which raced.
+      const counted = await db
+        .update(schema.emailVerifications)
+        .set({ attempts: sql`${schema.emailVerifications.attempts} + 1` })
+        .where(
+          and(
+            eq(schema.emailVerifications.id, row.id),
+            sql`${schema.emailVerifications.attempts} < 5`,
+          ),
+        )
+        .returning({ id: schema.emailVerifications.id });
+      if (counted.length === 0) {
+        throw new Error("Too many wrong tries for that code. Send a new one and try again.");
+      }
       const hash = await hashEmailCode(email, args.code);
-      if (hash !== row.codeHash) {
-        await db
-          .update(schema.emailVerifications)
-          .set({ attempts: row.attempts + 1 })
-          .where(eq(schema.emailVerifications.id, row.id));
+      // M4: constant-time compare, so the time a wrong guess takes
+      // does not leak how many leading digits matched. Both hashes
+      // are 64 hex chars; anything else is a plain mismatch.
+      const a = Buffer.from(hash, "hex");
+      const b = Buffer.from(row.codeHash, "hex");
+      const matches =
+        a.length === 32 && b.length === 32 && timingSafeEqual(a, b);
+      if (!matches) {
         throw new Error("That code does not match. Check the six digits and try again.");
       }
       await db
@@ -4037,6 +5019,15 @@ export const actions = {
       const inserted = await db.insert(schema.accounts).values({ displayName: args.displayName, handle, email, avatarStyle: args.avatarStyle, avatarGender: args.avatarGender, avatarHue: args.avatarHue, avatarImageKey, walletAddress: args.walletAddress, signInPinHash: hashSignInPinV2(handle, args.pin) }).returning({ id: schema.accounts.id });
       const row = inserted[0];
       if (!row) throw new Error("Could not create your account.");
+      // Security fix chain 2026-11-29 (H9): the PIN hash is bound to
+      // the immutable account id (V3), not the changeable handle. The
+      // insert needs a placeholder first because the id only exists
+      // after it; it is replaced here, before any session is issued,
+      // so no sign-in can ever see the V2 hash.
+      await db
+        .update(schema.accounts)
+        .set({ signInPinHash: await hashSignInPinV3(row.id, args.pin) })
+        .where(eq(schema.accounts.id, row.id));
       await db
         .update(schema.emailVerifications)
         .set({ consumed: 1 })
@@ -4061,10 +5052,24 @@ export const actions = {
       avatarGender: z.enum(["male", "female"]),
       avatarHue: z.number().int().min(0).max(360),
       ...avatarImageFields,
+      // Security fix chain 2026-11-29 (C2): a wallet signup must prove
+      // the wallet. A bare address used to be enough to open an
+      // account on anyone's public address.
+      ...walletProofFields,
     }),
     response: z.object({ ok: z.literal(true), id: z.number(), memberCount: z.number(), sessionToken: z.string() }),
     async handler(db, args, ctx): Promise<{ ok: true; id: number; memberCount: number; sessionToken: string }> {
       const handle = args.handle.replace(/^@/, "").toLowerCase();
+      const existingHandle = await db.select().from(schema.accounts).where(eq(schema.accounts.handle, handle));
+      if (existingHandle[0]) throw new Error("That user tag is already taken. Pick another one.");
+      const existingWallet = await db.select().from(schema.accounts).where(eq(schema.accounts.walletAddress, args.walletAddress));
+      if (existingWallet[0]) throw new Error("That wallet already has a Doorlist account. Use Connect wallet to sign in instead.");
+      // C2: the proof is checked before anything is written.
+      await verifyWalletProof(db, args.walletAddress, {
+        challenge: args.challenge,
+        publicNonce: args.publicNonce,
+        signature: args.signature,
+      });
       let avatarImageKey = "";
       if (args.avatarStyle === "upload") {
         if (!args.avatarImageDataBase64) {
@@ -4072,13 +5077,15 @@ export const actions = {
         }
         avatarImageKey = await storeAvatarImage(ctx, args.avatarImageDataBase64, args.avatarImageMimeType || "image/jpeg", handle);
       }
-      const existingHandle = await db.select().from(schema.accounts).where(eq(schema.accounts.handle, handle));
-      if (existingHandle[0]) throw new Error("That user tag is already taken. Pick another one.");
-      const existingWallet = await db.select().from(schema.accounts).where(eq(schema.accounts.walletAddress, args.walletAddress));
-      if (existingWallet[0]) throw new Error("That wallet already has a Doorlist account. Use Connect wallet to sign in instead.");
       const inserted = await db.insert(schema.accounts).values({ displayName: args.displayName, handle, email: "", avatarStyle: args.avatarStyle, avatarGender: args.avatarGender, avatarHue: args.avatarHue, avatarImageKey, walletAddress: args.walletAddress, walletConnected: 1, walletNetwork: args.network, signInPinHash: hashSignInPinV2(handle, args.pin) }).returning({ id: schema.accounts.id });
       const row = inserted[0];
       if (!row) throw new Error("Could not create your account.");
+      // H9: re-hash the PIN to V3 (bound to the account id) before
+      // any session is issued. See signUp.
+      await db
+        .update(schema.accounts)
+        .set({ signInPinHash: await hashSignInPinV3(row.id, args.pin) })
+        .where(eq(schema.accounts.id, row.id));
       const sessionToken = await issueProfileSession(db, { accountId: row.id, displayName: args.displayName, handle, avatarStyle: args.avatarStyle, avatarGender: args.avatarGender, avatarHue: args.avatarHue, avatarImageKey, deviceLabel: args.deviceLabel });
       const all = await db.select().from(schema.accounts);
       ctx.invalidateQueries();
@@ -4106,18 +5113,19 @@ export const actions = {
       if (!acc.signInPinHash) {
         throw new Error("That account was created before sign in PINs. Sign in with its Tari wallet if it has one linked, or join again with a new tag.");
       }
-      const check = await verifySignInPin(handle, args.pin, acc.signInPinHash);
+      const check = await verifySignInPin(acc.id, handle, args.pin, acc.signInPinHash);
       if (!check.ok) {
         recordSignInFailure(handle);
         throw new Error("That PIN does not match this account. Check the digits and try again.");
       }
       recordSignInSuccess(handle);
       if (check.needsUpgrade) {
-        // Legacy unsalted hash: re-hash to scrypt now that the PIN is
-        // proven correct, so the weak hash stops existing.
+        // Legacy or V2 hash: re-hash to V3 (bound to the account id,
+        // not the changeable handle) now that the PIN is proven
+        // correct, so the weak hash stops existing.
         await db
           .update(schema.accounts)
-          .set({ signInPinHash: hashSignInPinV2(handle, args.pin) })
+          .set({ signInPinHash: await hashSignInPinV3(acc.id, args.pin) })
           .where(eq(schema.accounts.id, acc.id));
       }
       const sessionToken = await issueProfileSession(db, { accountId: acc.id, displayName: acc.displayName, handle: acc.handle, avatarStyle: acc.avatarStyle, avatarGender: acc.avatarGender, avatarHue: acc.avatarHue, avatarImageKey: acc.avatarImageKey, deviceLabel: args.deviceLabel });
@@ -4126,14 +5134,42 @@ export const actions = {
     },
   },
 
+  // Security fix chain 2026-11-29 (C1/C2): the wallet-ownership
+  // proof starts here. The server issues a one-time challenge for the
+  // wallet address; Sapient signs it with the wallet's key
+  // (tari_signWalletOwnershipChallenge); the signature comes back with
+  // signInWithWallet, signUpWithWallet or connectWallet and is
+  // verified server-side before anything is linked or signed in.
+  requestWalletChallenge: {
+    description: "Issues a one-time challenge for a Tari wallet address. Sapient signs this challenge to prove the wallet, and the signature comes back with sign in, sign up or connect wallet.",
+    input: z.object({ walletAddress: z.string().trim().min(8).max(220) }),
+    response: z.object({ challenge: z.string() }),
+    async handler(db, args, _ctx): Promise<{ challenge: string }> {
+      const challenge = await issueWalletChallenge(db, args.walletAddress);
+      return { challenge };
+    },
+  },
+
   signInWithWallet: {
-    description: "Signs in the member whose account is linked to the connected Tari wallet address and restores their profile.",
-    input: z.object({ walletAddress: z.string().trim().min(8).max(220), deviceLabel: z.string().trim().max(40).optional().default("") }),
+    description: "Signs in the member whose account is linked to the connected Tari wallet address and restores their profile. The wallet must prove it holds the address by signing a challenge the server issued first — a bare address is never enough.",
+    input: z.object({
+      walletAddress: z.string().trim().min(8).max(220),
+      deviceLabel: z.string().trim().max(40).optional().default(""),
+      ...walletProofFields,
+    }),
     response: z.object({ ok: z.literal(true), displayName: z.string(), sessionToken: z.string() }),
     async handler(db, args, ctx): Promise<{ ok: true; displayName: string; sessionToken: string }> {
       const rows = await db.select().from(schema.accounts).where(eq(schema.accounts.walletAddress, args.walletAddress));
       const acc = rows[0];
       if (!acc) throw new Error("No Doorlist account is linked to that wallet yet. Create an account first, then link your wallet in your profile.");
+      // Security fix chain 2026-11-29 (C1): a public wallet address
+      // used to be enough to sign in as anyone. The signature over
+      // the server-issued challenge is checked before the session.
+      await verifyWalletProof(db, args.walletAddress, {
+        challenge: args.challenge,
+        publicNonce: args.publicNonce,
+        signature: args.signature,
+      });
       const sessionToken = await issueProfileSession(db, { accountId: acc.id, displayName: acc.displayName, handle: acc.handle, avatarStyle: acc.avatarStyle, avatarGender: acc.avatarGender, avatarHue: acc.avatarHue, avatarImageKey: acc.avatarImageKey, deviceLabel: args.deviceLabel });
       ctx.invalidateQueries();
       return { ok: true, displayName: acc.displayName, sessionToken };
@@ -4141,11 +5177,12 @@ export const actions = {
   },
 
   connectWallet: {
-    description: "Links a connected Tari wallet (Sapient) to a member account and marks it connected with its network.",
+    description: "Links a connected Tari wallet (Sapient) to a member account and marks it connected with its network. The wallet must prove it holds the address by signing a challenge the server issued first.",
     input: z.object({
       accountId: z.number().int().positive(),
       walletAddress: z.string().trim().min(8).max(220),
       network: z.string().trim().max(40),
+      ...walletProofFields,
     }),
     response: z.object({ ok: z.literal(true) }),
     async handler(db, args, ctx): Promise<{ ok: true }> {
@@ -4155,6 +5192,15 @@ export const actions = {
       }
       const rows = await db.select().from(schema.accounts).where(eq(schema.accounts.id, args.accountId));
       if (!rows[0]) throw new Error("That account no longer exists.");
+      // Security fix chain 2026-11-29 (C2): linking a wallet used to
+      // take any address on trust, so any member could claim any
+      // public address and its 25% discount. The signature over the
+      // server-issued challenge is checked before the link is saved.
+      await verifyWalletProof(db, args.walletAddress, {
+        challenge: args.challenge,
+        publicNonce: args.publicNonce,
+        signature: args.signature,
+      });
       await db
         .update(schema.accounts)
         .set({ walletAddress: args.walletAddress, walletConnected: 1, walletNetwork: args.network })
@@ -4194,12 +5240,17 @@ export const actions = {
       const hash = ctx.sessionTokenHash ?? null;
       if (hash) {
         await db.delete(schema.sessions).where(eq(schema.sessions.tokenHash, hash));
-        const row = await getProfileRow(db);
+        // Security fix chain 2026-11-29 (H7): the legacy hash is
+        // cleared only on the CALLER's own profile row, not on the
+        // shared id-1 row. Signing out used to clear id 1 whoever
+        // you were.
+        const resolved = await resolveSession(db, ctx);
+        const row = resolved ? resolved.profile : null;
         if (row && sessionHashesMatch(row.sessionTokenHash ?? null, hash)) {
           await db
             .update(schema.profiles)
             .set({ sessionTokenHash: null })
-            .where(eq(schema.profiles.id, 1));
+            .where(eq(schema.profiles.id, row.id));
         }
       }
       ctx.invalidateQueries();
@@ -4260,12 +5311,13 @@ export const actions = {
       // is also the legacy hash on the profile row: clear that hash
       // too, or the revoked token would still be accepted through
       // the fallback. Other devices keep their own sessions rows.
-      const profileRow = await getProfileRow(db);
-      if (profileRow && sessionHashesMatch(profileRow.sessionTokenHash ?? null, row.tokenHash)) {
+      // Security fix chain 2026-11-29 (H7): the caller's OWN row, not
+      // the shared id-1 row.
+      if (sessionHashesMatch(profile.sessionTokenHash ?? null, row.tokenHash)) {
         await db
           .update(schema.profiles)
           .set({ sessionTokenHash: null })
-          .where(eq(schema.profiles.id, 1));
+          .where(eq(schema.profiles.id, profile.id));
       }
       ctx.invalidateQueries();
       return { ok: true };
@@ -4273,7 +5325,7 @@ export const actions = {
   },
 
   deleteAccount: {
-    description: "Permanently deletes the signed in member account, its profile, its going rows and its email verification rows, and signs this device out. Tickets already issued stay on their events' door records under the nickname they were bought with, because those rows carry no account link.",
+    description: "Permanently deletes the signed in member account, its profile rows, its own going rows and its email verification rows, and signs this device out. Tickets already issued stay on their events' door records under the nickname they were bought with, because those rows carry no account link.",
     input: z.object({}),
     response: z.object({ ok: z.literal(true) }),
     async handler(db, _args, ctx): Promise<{ ok: true }> {
@@ -4286,11 +5338,22 @@ export const actions = {
         .from(schema.accounts)
         .where(eq(schema.accounts.id, prof.accountId));
       const acc = accs[0];
+      // Security fix chain 2026-11-29 (M8): every delete is scoped
+      // to the CALLER's account. The old code deleted the shared
+      // profile row (id 1) and every member's self-going rows, so one
+      // member deleting their account wiped other members' data.
+      // Going rows written before this fix carry no account id and
+      // cannot be attributed, so they are left alone.
       const statements: BatchItem<"sqlite">[] = [
         db.delete(schema.accounts).where(eq(schema.accounts.id, prof.accountId)),
-        db.delete(schema.profiles).where(eq(schema.profiles.id, 1)),
+        db.delete(schema.profiles).where(eq(schema.profiles.accountId, prof.accountId)),
         db.delete(schema.sessions).where(eq(schema.sessions.accountId, prof.accountId)),
-        db.delete(schema.going).where(eq(schema.going.isSelf, 1)),
+        db.delete(schema.going).where(
+          and(
+            eq(schema.going.isSelf, 1),
+            eq(schema.going.accountId, prof.accountId),
+          ),
+        ),
       ];
       if (acc && acc.email) {
         statements.push(
@@ -4385,6 +5448,14 @@ export const actions = {
       recent: z.array(z.object({ id: z.string(), outcome: z.string(), fees: z.number(), at: z.string() })),
     }),
     async handler(_db, _args, _ctx) {
+      // Security fix chain 2026-11-29 (M10): same indexer-proxy cap
+      // as getIndexerStatus — the live feed fires three 9s fetches.
+      checkActionRateLimit(
+        "live-feed:global",
+        30,
+        60 * 1000,
+        "Too many live feed checks. Wait a minute and try again.",
+      );
       const base = "https://indexer-a.ootle.tari.com";
       let version = ""; let epoch: number | null = null; let ok = false;
       const templates: { name: string; address: string; epoch: number; author: string }[] = [];
@@ -4478,10 +5549,18 @@ export const actions = {
         "none",
       ]),
       licence: z.string().trim().min(1).max(60),
+      // Security fix chain 2026-11-29 (H2): when a fresh event is
+      // created on chain, the component it returns is bound to that
+      // event here, so buyTicket can tell on-chain events from app
+      // events by the event row instead of trusting the client.
+      eventId: z.number().int().positive().optional(),
     }),
     response: z.object({ ok: z.literal(true) }),
     async handler(db, args, ctx): Promise<{ ok: true }> {
-      await requireSessionProfile(db, ctx); // Audit 2026-11-25: signed in members only.
+      // Security fix chain 2026-11-29 (H2): chain settings are
+      // admin-only. Any signed-in member used to be able to point the
+      // app at a different template or component.
+      await requireAdmin(db, ctx);
       if (args.announcementPlatform === "x") {
         throw new Error(
           "That announcement platform is not supported.",
@@ -4534,6 +5613,13 @@ export const actions = {
       } else {
         await db.insert(schema.tariConfig).values({ id: 1, ...values });
       }
+      // H2: bind the saved component to its event, if one was named.
+      if (args.eventId !== undefined && args.componentAddress) {
+        await db
+          .update(schema.events)
+          .set({ componentAddress: args.componentAddress })
+          .where(eq(schema.events.id, args.eventId));
+      }
       ctx.invalidateQueries();
       return { ok: true };
     },
@@ -4573,6 +5659,10 @@ export const actions = {
     input: z.object({}),
     response: referenceImportResponse,
     async handler(db, _args, ctx): Promise<z.infer<typeof referenceImportResponse>> {
+      // Security fix chain 2026-11-29 (L9): importing reference
+      // listings is a write — it needs a session. It still no-ops
+      // once seeded, so this changes nothing for the live data.
+      await requireSessionProfile(db, ctx);
       const existing = await db
         .select({ id: schema.referenceEvents.id })
         .from(schema.referenceEvents)
