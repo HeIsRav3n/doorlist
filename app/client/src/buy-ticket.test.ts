@@ -7,7 +7,6 @@ import {
   buyAppTicket,
   buyOnChainOrFail,
   decideBuyPath,
-  newIdempotencyKey,
   onChainTicketPrice,
 } from "./buy-ticket";
 
@@ -205,28 +204,26 @@ describe("on-chain buy deposits the ticket bucket", () => {
   });
 });
 
-describe("newIdempotencyKey", () => {
-  test("makes a fresh UUID-shaped key each time", () => {
-    const a = newIdempotencyKey();
-    const b = newIdempotencyKey();
-    expect(a).toMatch(
-      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
-    );
-    expect(b).not.toBe(a);
-  });
-
-  test("the ticket card keeps one key per buy intent and clears it on success", () => {
-    // Source guard: the key is made once when a buy starts, read by
-    // the buy mutation, and cleared only when the buy succeeds, so a
-    // retry of the same intent reuses it and a new buy gets a new one.
+describe("server-issued buy intents", () => {
+  // Security fix chain 2026-11-29 (M2): the idempotency key is issued
+  // by the SERVER (startBuyIntent), never made up on the client — a
+  // client-chosen key used to be a bearer credential anyone could
+  // replay. The ticket card asks the server for one when a buy
+  // starts, reads it through the buy mutation, and clears it only
+  // when the buy succeeds, so a retry of the same intent reuses it
+  // and a new buy gets a new one.
+  test("the ticket card asks the server for an intent key and clears it on success", () => {
     const dir = dirname(fileURLToPath(import.meta.url));
     const app = readFileSync(join(dir, "App.tsx"), "utf-8");
     expect(app).toContain("const buyKeyRef = useRef<string | null>(null);");
-    expect(app).toContain("buyKeyRef.current = newIdempotencyKey();");
+    expect(app).toContain("api.startBuyIntent({");
+    expect(app).toContain("buyKeyRef.current = intent.idempotencyKey;");
     expect(app).toContain("idempotencyKey: buyKeyRef.current ?? \"\",");
     expect(app).toContain("buyKeyRef.current = null;");
     // The key is minted at every buy entry point, including the
     // stop-and-ask app ticket button, not only the main Buy button.
-    expect(app.match(/ensureBuyKey\(\);/g)?.length).toBeGreaterThanOrEqual(3);
+    expect(app.match(/ensureBuyIntent\(\)/g)?.length).toBeGreaterThanOrEqual(3);
+    // No client-made key anywhere in the buy flow.
+    expect(app).not.toContain("newIdempotencyKey");
   });
 });
