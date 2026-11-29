@@ -75,6 +75,11 @@ pub struct ResaleListing {
     pub seller: ComponentAddress,
     #[n(1)]
     pub ask_price: Amount,
+    /// The transaction signer key that listed the ticket. Only this
+    /// signer can delist it (H4): the seller address alone is
+    /// caller-supplied and proves nothing.
+    #[n(2)]
+    pub seller_signer: RistrettoPublicKeyBytes,
 }
 
 /// Immutable data minted with each collectible.
@@ -164,6 +169,14 @@ mod doorlist {
         split_vault: Vault,
         /// Split id -> split-buy state.
         splits: BTreeMap<u64, SplitBuy>,
+        /// Tickets refunded so far. Together with `sold` this is the
+        /// outstanding refund liability for the H5 reserve:
+        /// (sold - refunded) tickets could still be refunded.
+        refunded: u64,
+        /// Ticket number -> what its current holder actually paid
+        /// (face value on a direct buy, ask price on a resale buy).
+        /// A resale refund pays this back, not full face (M2).
+        paid_by_ticket: BTreeMap<u64, Amount>,
     }
 
     impl Doorlist {
@@ -191,8 +204,17 @@ mod doorlist {
             assert!(sale_start_epoch <= sale_end_epoch, "Sale window is backwards");
             assert!(sale_end_epoch <= event_epoch, "Sale must end by the event");
             assert!(refund_deadline_epoch <= event_epoch, "Refund deadline must be by the event");
+            // Deep scan 2026-11-29 (H2): bound each share and use a
+            // checked add. In the release WASM overflow checks are off,
+            // so organiser_bps = u32::MAX with venue_bps = 10001 used to
+            // wrap to exactly 10000 and pass, letting one side drain
+            // the vault and bricking settle.
             assert!(
-                organiser_bps + venue_bps == 10_000,
+                organiser_bps <= 10_000 && venue_bps <= 10_000,
+                "Each share must be at most 10000 bps"
+            );
+            assert!(
+                organiser_bps.checked_add(venue_bps) == Some(10_000),
                 "Organiser and venue shares must add to 10000 bps"
             );
             assert!(organiser_bps > 0, "Organiser share must be positive");
@@ -237,6 +259,7 @@ mod doorlist {
                 .add_method_rule("buy", AccessRule::AllowAll)
                 .add_method_rule("claim_ticket", AccessRule::AllowAll)
                 .add_method_rule("list_resale", AccessRule::AllowAll)
+                .add_method_rule("delist_resale", AccessRule::AllowAll)
                 .add_method_rule("buy_resale", AccessRule::AllowAll)
                 .add_method_rule("check_in", AccessRule::AllowAll)
                 .add_method_rule("refund", AccessRule::AllowAll)
@@ -286,6 +309,8 @@ mod doorlist {
                 early_withdrawn: 0,
                 split_vault: Vault::new_empty(TARI_TOKEN),
                 splits: BTreeMap::new(),
+                refunded: 0,
+                paid_by_ticket: BTreeMap::new(),
             })
             .with_address_allocation(alloc)
             .with_owner_rule(OwnerRule::OwnedBySigner)
@@ -306,6 +331,10 @@ mod doorlist {
                 "Payment must be TARI"
             );
             assert!(!self.cancelled, "Event is cancelled");
+            // Deep scan 2026-11-29 (M1): a settled event must not
+            // sell new tickets — the revenue vault is empty and the
+            // split is over.
+            assert!(!self.settled, "Event already settled");
             let epoch = Consensus::current_epoch();
             assert!(epoch >= self.sale_start_epoch, "Sale has not started");
             assert!(epoch <= self.sale_end_epoch, "Sale has ended");
@@ -317,6 +346,9 @@ mod doorlist {
             let number = self.next_ticket;
             self.next_ticket += 1;
             self.sold += 1;
+            // M2: record what this holder paid, so a later refund
+            // (possibly after a below-face resale) pays the right amount.
+            self.paid_by_ticket.insert(number, self.price);
 
             let manager = ResourceManager::get(self.ticket_resource);
             let ticket = manager.mint_non_fungible(
@@ -380,6 +412,7 @@ mod doorlist {
                 ticket.resource_address() == self.ticket_resource,
                 "Not a Doorlist ticket"
             );
+            assert!(!self.cancelled, "Event is cancelled");
             let ids = ticket.get_non_fungible_ids();
             assert!(ids.len() == 1, "List exactly one ticket");
             let id = ids[0].clone();
@@ -394,6 +427,11 @@ mod doorlist {
                 ResaleListing {
                     seller,
                     ask_price,
+                    // Deep scan 2026-11-29 (H4): bind the listing to
+                    // the signer who listed it, so only that signer
+                    // can delist it. The seller address is
+                    // caller-supplied and proves nothing on its own.
+                    seller_signer: CallerContext::transaction_signer_public_key(),
                 },
             );
             emit_event(
@@ -402,6 +440,35 @@ mod doorlist {
                     "ticket" => number.to_string(),
                     "ask" => ask_price.to_string()
                 ],
+            );
+        }
+
+        /// Returns a listed ticket from escrow to its seller. Only
+        /// the signer who listed it can delist it: the listing
+        /// records the transaction signer key at list time. Without
+        /// this, a listed ticket sat in escrow forever (H4) — there
+        /// was no way to take it back. Cancelling the event returns
+        /// every listing the same way (see `cancel`).
+        pub fn delist_resale(&mut self, ticket_id: NonFungibleId) {
+            let number = ticket_number(&ticket_id);
+            // The signer check runs before any state changes.
+            let seller = {
+                let listing = self
+                    .resale
+                    .get(&number)
+                    .expect("Ticket is not listed for resale");
+                assert!(
+                    CallerContext::transaction_signer_public_key() == listing.seller_signer,
+                    "Only the seller who listed this ticket can delist it"
+                );
+                listing.seller
+            };
+            self.resale.remove(&number);
+            let ticket = self.escrow.withdraw_non_fungible(ticket_id);
+            ComponentManager::get(seller).invoke("deposit", args![ticket]);
+            emit_event(
+                "doorlist.delist",
+                metadata!["ticket" => number.to_string()],
             );
         }
 
@@ -431,6 +498,9 @@ mod doorlist {
             let seller_payment = payment.take(listing.ask_price);
             ComponentManager::get(listing.seller).invoke("deposit", args![seller_payment]);
             let ticket = self.escrow.withdraw_non_fungible(ticket_id);
+            // M2: the new holder paid the ask price, not face value —
+            // a later refund pays this back.
+            self.paid_by_ticket.insert(number, listing.ask_price);
             emit_event(
                 "doorlist.resold",
                 metadata![
@@ -563,7 +633,48 @@ mod doorlist {
             assert!(!self.settled, "Event already settled");
             assert!(!self.cancelled, "Event is cancelled");
             assert!(amount.is_positive(), "Amount must be positive");
-            let cap = self.revenue.balance() * self.organiser_bps as u64 / 10_000;
+            // L2: the lifetime total is a u64, so the amount must fit
+            // one before it is added to it.
+            assert!(
+                amount <= Amount::from_u64(u64::MAX),
+                "Amount too large"
+            );
+            let epoch = Consensus::current_epoch();
+            // Deep scan 2026-11-29 (H5): refunds are still open until
+            // the refund deadline, so no early withdrawal before it —
+            // the organiser could otherwise drain the vault and leave
+            // refunders with nothing.
+            assert!(
+                epoch > self.refund_deadline_epoch,
+                "Refunds are still open"
+            );
+            // Deep scan 2026-11-29 (H1): the cap must be on LIFETIME
+            // withdrawals, not on the live balance. The old cap
+            // (balance * bps / 10000) could be re-taken as the balance
+            // shrank, draining ~the whole vault. Lifetime revenue is
+            // the live balance plus what was already withdrawn early
+            // (refunds also draw on the balance, so this stays
+            // conservative after a refund).
+            let already = Amount::from_u64(self.early_withdrawn);
+            let lifetime = self.revenue.balance().saturating_add(already);
+            let entitlement = lifetime * self.organiser_bps as u64 / 10_000;
+            let mut cap = entitlement.saturating_sub(already);
+            // H5 reserve: never withdraw below the outstanding refund
+            // liability. After the deadline the liability is zero
+            // (refunds close then, and cancelled events cannot
+            // withdraw), so the cap below only binds if the gate
+            // above is ever relaxed — it is defense in depth, written
+            // generally so the invariant holds either way:
+            // (sold - refunded) tickets could still be refunded, at
+            // face price at most.
+            if epoch <= self.refund_deadline_epoch {
+                let outstanding =
+                    self.price * self.sold.saturating_sub(self.refunded);
+                let reserve_cap = self.revenue.balance().saturating_sub(outstanding);
+                if reserve_cap < cap {
+                    cap = reserve_cap;
+                }
+            }
             assert!(amount <= cap, "Amount exceeds organiser share held");
             let pay = self.revenue.withdraw(amount);
             ComponentManager::get(self.organiser).invoke("deposit", args![pay]);
@@ -588,6 +699,10 @@ mod doorlist {
             payers: Vec<ComponentAddress>,
         ) {
             assert!(!self.cancelled, "Event is cancelled");
+            // Deep scan 2026-11-29 (M1): a split created after settle
+            // could never complete, so its escrow would sit dead
+            // until expiry.
+            assert!(!self.settled, "Event already settled");
             assert!(shares >= 2, "A split needs at least 2 shares");
             assert!(
                 payers.len() as u64 == shares,
@@ -610,6 +725,13 @@ mod doorlist {
             for payer in &payers {
                 paid.insert(*payer, false);
             }
+            // Deep scan 2026-11-29 (H3): duplicate payers collapse in
+            // the map, so the split could never complete and refund
+            // would panic on the second withdrawal of one share.
+            assert!(
+                paid.len() as u64 == shares,
+                "Payer list must not contain duplicates"
+            );
             self.splits.insert(
                 split_id,
                 SplitBuy {
@@ -633,6 +755,12 @@ mod doorlist {
         /// last share lands, the ticket is minted and sent to the split
         /// leader, and the full price moves from the split escrow into
         /// the revenue vault. Nothing mints before every share is paid.
+        ///
+        /// A split is a pre-sale commitment: it is created during the
+        /// sale window and completes on its own expiry, even if that
+        /// falls after the sale window closes. The sale window governs
+        /// new buys, not the settlement of a split already underway.
+        /// (Deep scan 2026-11-29, M3: this is the documented choice.)
         pub fn pay_split_share(
             &mut self,
             split_id: u64,
@@ -643,6 +771,12 @@ mod doorlist {
                 payment.resource_address() == TARI_TOKEN,
                 "Payment must be TARI"
             );
+            // Deep scan 2026-11-29 (M1/M3): a settled or cancelled
+            // event takes no more share payments — the ticket could
+            // never mint, so the payment would sit in escrow until
+            // the split expired.
+            assert!(!self.cancelled, "Event is cancelled");
+            assert!(!self.settled, "Event already settled");
             let split = self
                 .splits
                 .get_mut(&split_id)
@@ -678,6 +812,8 @@ mod doorlist {
                 let number = self.next_ticket;
                 self.next_ticket += 1;
                 self.sold += 1;
+                // M2: the leader paid face value through the split.
+                self.paid_by_ticket.insert(number, self.price);
                 let manager = ResourceManager::get(self.ticket_resource);
                 let ticket = manager.mint_non_fungible(
                     NonFungibleId::from_u64(number),
@@ -762,12 +898,13 @@ mod doorlist {
             );
         }
 
-        /// Refunds one ticket. The ticket NFT is burnt and the face
-        /// value is paid from the revenue vault to the buyer's account,
-        /// in the same atomic transaction. Allowed before the refund
-        /// deadline, or at any time once the event is cancelled.
-        /// A refunded ticket can never be checked in afterwards, and a
-        /// checked-in ticket can never be refunded.
+        /// Refunds one ticket. The ticket NFT is burnt and what its
+        /// holder actually paid is returned from the revenue vault to
+        /// the buyer's account, in the same atomic transaction.
+        /// Allowed before the refund deadline, or at any time once the
+        /// event is cancelled. A refunded ticket can never be checked
+        /// in afterwards, and a checked-in ticket can never be
+        /// refunded. A refunded ticket frees its seat.
         pub fn refund(&mut self, ticket: Bucket, buyer: ComponentAddress) {
             assert!(
                 ticket.resource_address() == self.ticket_resource,
@@ -782,12 +919,37 @@ mod doorlist {
                 self.cancelled || Consensus::current_epoch() <= self.refund_deadline_epoch,
                 "Refund deadline has passed"
             );
+            let number = ticket_number(&id);
+            // Deep scan 2026-11-29 (M2): a ticket bought below face
+            // on resale refunds at what its holder actually paid, not
+            // full face — the old code paid face value out of the
+            // revenue vault for a cheap resale ticket, draining the
+            // organiser's share. A ticket with no recorded payment
+            // (minted before this fix) refunds at face value.
+            let last_paid = self
+                .paid_by_ticket
+                .get(&number)
+                .copied()
+                .unwrap_or(self.price);
+            let refund_amount = if last_paid < self.price {
+                last_paid
+            } else {
+                self.price
+            };
             ticket.burn();
-            let refund = self.revenue.withdraw(self.price);
-            ComponentManager::get(buyer).invoke("deposit", args![refund]);
+            let refund_bucket = self.revenue.withdraw(refund_amount);
+            ComponentManager::get(buyer).invoke("deposit", args![refund_bucket]);
+            self.paid_by_ticket.remove(&number);
+            // A refunded ticket frees its seat, and counts against
+            // the refund reserve (H5).
+            self.sold = self.sold.saturating_sub(1);
+            self.refunded += 1;
             emit_event(
                 "doorlist.refunded",
-                metadata!["ticket" => ticket_number(&id).to_string()],
+                metadata![
+                    "ticket" => number.to_string(),
+                    "amount" => refund_amount.to_string()
+                ],
             );
         }
 
@@ -798,6 +960,21 @@ mod doorlist {
         pub fn cancel(&mut self) {
             assert!(!self.settled, "Event already settled");
             self.cancelled = true;
+            // Deep scan 2026-11-29 (H4): a listed ticket must not stay
+            // locked in escrow forever when the event is cancelled —
+            // every listing is returned to its seller here.
+            let listings: Vec<(u64, ComponentAddress)> = self
+                .resale
+                .iter()
+                .map(|(number, listing)| (*number, listing.seller))
+                .collect();
+            for (number, seller) in listings {
+                let ticket = self
+                    .escrow
+                    .withdraw_non_fungible(NonFungibleId::from_u64(number));
+                ComponentManager::get(seller).invoke("deposit", args![ticket]);
+            }
+            self.resale.clear();
             emit_event("doorlist.cancelled", metadata!["event" => self.event_name.clone()]);
         }
 

@@ -545,6 +545,9 @@ fn withdraw_organiser_early_is_capped_at_organiser_share() {
     let second = who(&mut e.test);
     buy(&mut e, &first, PRICE);
     buy(&mut e, &second, PRICE);
+    // Deep scan 2026-11-29 (H5): early withdrawal opens only after
+    // the refund deadline (epoch 100 here), so move past it first.
+    set_epoch(&mut e.test, 101);
     // Revenue 200, organiser share 80% => cap 160.
     let org_before = balance(&e, &e.creator);
     e.test.execute_expect_success(
@@ -815,4 +818,439 @@ fn non_owner_cannot_settle_but_owner_settles_80_20() {
         .test
         .call_method(e.event, "stats", args![], vec![e.creator.proof.clone()]);
     assert_eq!(revenue, Amount::from(0u64));
+}
+
+// Deep scan 2026-11-29: regression tests for H1, H2, H3.
+#[test]
+fn early_withdrawal_cap_is_lifetime_not_per_call() {
+    let mut e = event_fixture();
+    let first = who(&mut e.test);
+    let second = who(&mut e.test);
+    buy(&mut e, &first, PRICE);
+    buy(&mut e, &second, PRICE);
+    // Deep scan 2026-11-29 (H5): early withdrawal opens only after
+    // the refund deadline (epoch 100 here), so move past it first.
+    set_epoch(&mut e.test, 101);
+    // Revenue 200, organiser share 80% => lifetime cap 160.
+    let withdraw = |e: &mut Event, amount: u64| {
+        e.test.execute_expect_success(
+            e.test
+                .transaction()
+                .call_method(
+                    e.event,
+                    "withdraw_organiser_early",
+                    args![Amount::from(amount)],
+                )
+                .build_and_seal(&e.creator.key),
+            vec![e.creator.proof.clone()],
+        );
+    };
+    withdraw(&mut e, 100);
+    // Second withdrawal: only 60 of the lifetime 160 remains, even
+    // though the live balance (100) times 80% would have allowed 80.
+    let reason = e.test.execute_expect_failure(
+        e.test
+            .transaction()
+            .call_method(
+                e.event,
+                "withdraw_organiser_early",
+                args![Amount::from(61u64)],
+            )
+            .build_and_seal(&e.creator.key),
+        vec![e.creator.proof.clone()],
+    );
+    assert_reject_reason(reason, "exceeds organiser share");
+    withdraw(&mut e, 60);
+    // Lifetime total is now exactly 160; nothing more may come out.
+    let reason = e.test.execute_expect_failure(
+        e.test
+            .transaction()
+            .call_method(
+                e.event,
+                "withdraw_organiser_early",
+                args![Amount::from(1u64)],
+            )
+            .build_and_seal(&e.creator.key),
+        vec![e.creator.proof.clone()],
+    );
+    assert_reject_reason(reason, "exceeds organiser share");
+}
+
+#[test]
+fn create_event_rejects_wrapping_bps() {
+    let mut test = TemplateTest::my_crate();
+    set_epoch(&mut test, 100);
+    let creator = who(&mut test);
+    let venue = who(&mut test);
+    let template = test.get_template_address("Doorlist");
+    // u32::MAX + 10001 wraps to exactly 10000 in release builds.
+    let reason = test.execute_expect_failure(
+        test.transaction()
+            .call_function(
+                template,
+                "create_event",
+                args![
+                    "Neon Rooftop".to_string(),
+                    Amount::from(PRICE),
+                    CAPACITY,
+                    90u64,
+                    100u64,
+                    100u64,
+                    100u64,
+                    creator.account,
+                    venue.account,
+                    u32::MAX,
+                    10001u32
+                ],
+            )
+            .build_and_seal(&creator.key),
+        vec![creator.proof.clone()],
+    );
+    assert_reject_reason(reason, "at most 10000 bps");
+}
+
+#[test]
+fn create_split_buy_rejects_duplicate_payers() {
+    let mut e = event_fixture();
+    let leader = who(&mut e.test);
+    let reason = e.test.execute_expect_failure(
+        e.test
+            .transaction()
+            .call_method(
+                e.event,
+                "create_split_buy",
+                args![1u64, Amount::from(50u64), 2u64, 200u64, vec![leader.account, leader.account]],
+            )
+            .build_and_seal(&leader.key),
+        vec![leader.proof.clone()],
+    );
+    assert_reject_reason(reason, "must not contain duplicates");
+}
+
+// Deep scan 2026-11-29: regression tests for H4, H5, M1, M2, M3.
+
+/// Withdraws `number` from `seller`'s account and lists it for resale.
+fn list_ticket(e: &mut Event, seller: &Who, number: u64, ask: u64) {
+    let resource = ticket_resource(e, seller);
+    e.test.execute_expect_success(
+        e.test
+            .transaction()
+            .call_method(
+                seller.account,
+                "withdraw_non_fungible",
+                args![resource, ticket_id(number)],
+            )
+            .put_last_instruction_output_on_workspace("ticket")
+            .call_method(
+                e.event,
+                "list_resale",
+                args![Workspace("ticket"), seller.account, Amount::from(ask)],
+            )
+            .build_and_seal(&seller.key),
+        vec![seller.proof.clone()],
+    );
+}
+
+fn delist_ticket(e: &mut Event, caller: &Who, number: u64) {
+    e.test.execute_expect_success(
+        e.test
+            .transaction()
+            .call_method(e.event, "delist_resale", args![ticket_id(number)])
+            .build_and_seal(&caller.key),
+        vec![caller.proof.clone()],
+    );
+}
+
+fn delist_ticket_fails(e: &mut Event, caller: &Who, number: u64, expected: &str) {
+    let reason = e.test.execute_expect_failure(
+        e.test
+            .transaction()
+            .call_method(e.event, "delist_resale", args![ticket_id(number)])
+            .build_and_seal(&caller.key),
+        vec![caller.proof.clone()],
+    );
+    assert_reject_reason(reason, expected);
+}
+
+/// Refunds `number` held by `holder`, expecting success.
+fn refund_ticket(e: &mut Event, holder: &Who, number: u64) {
+    let resource = ticket_resource(e, holder);
+    e.test.execute_expect_success(
+        e.test
+            .transaction()
+            .call_method(
+                holder.account,
+                "withdraw_non_fungible",
+                args![resource, ticket_id(number)],
+            )
+            .put_last_instruction_output_on_workspace("ticket")
+            .call_method(e.event, "refund", args![Workspace("ticket"), holder.account])
+            .build_and_seal(&holder.key),
+        vec![holder.proof.clone()],
+    );
+}
+
+fn pay_share_fails(e: &mut Event, payer: &Who, split_id: u64, expected: &str) {
+    let reason = e.test.execute_expect_failure(
+        e.test
+            .transaction()
+            .call_method(
+                payer.account,
+                "withdraw",
+                args![TARI_TOKEN, Amount::from(50u64)],
+            )
+            .put_last_instruction_output_on_workspace("pay")
+            .call_method(
+                e.event,
+                "pay_split_share",
+                args![split_id, Workspace("pay"), payer.account],
+            )
+            .put_last_instruction_output_on_workspace("change")
+            .call_method(payer.account, "deposit", args![Workspace("change")])
+            .build_and_seal(&payer.key),
+        vec![payer.proof.clone()],
+    );
+    assert_reject_reason(reason, expected);
+}
+
+fn settle_event(e: &mut Event) {
+    e.test.execute_expect_success(
+        e.test
+            .transaction()
+            .call_method(e.event, "settle", args![])
+            .build_and_seal(&e.creator.key),
+        vec![e.creator.proof.clone()],
+    );
+}
+
+fn cancel_event(e: &mut Event) {
+    e.test.execute_expect_success(
+        e.test
+            .transaction()
+            .call_method(e.event, "cancel", args![])
+            .build_and_seal(&e.creator.key),
+        vec![e.creator.proof.clone()],
+    );
+}
+
+#[test]
+fn delist_resale_returns_ticket_to_seller() {
+    let mut e = event_fixture();
+    let seller = who(&mut e.test);
+    buy(&mut e, &seller, PRICE);
+    list_ticket(&mut e, &seller, 1, PRICE);
+    delist_ticket(&mut e, &seller, 1);
+    // The ticket is back in the seller's hands: it lists again.
+    list_ticket(&mut e, &seller, 1, PRICE);
+    delist_ticket(&mut e, &seller, 1);
+    // Nothing is listed any more.
+    delist_ticket_fails(&mut e, &seller, 1, "not listed");
+}
+
+#[test]
+fn delist_resale_by_a_stranger_fails() {
+    let mut e = event_fixture();
+    let seller = who(&mut e.test);
+    let stranger = who(&mut e.test);
+    buy(&mut e, &seller, PRICE);
+    list_ticket(&mut e, &seller, 1, PRICE);
+    delist_ticket_fails(&mut e, &stranger, 1, "Only the seller");
+    // The failed attempt changed nothing: the seller can still
+    // delist it.
+    delist_ticket(&mut e, &seller, 1);
+}
+
+#[test]
+fn cancel_returns_listed_tickets_to_sellers() {
+    let mut e = event_fixture();
+    let seller = who(&mut e.test);
+    buy(&mut e, &seller, PRICE);
+    list_ticket(&mut e, &seller, 1, PRICE);
+    cancel_event(&mut e);
+    // The ticket is back in the seller's account: withdrawing it
+    // succeeds (it would fail while the ticket sits in escrow).
+    let resource = ticket_resource(&mut e, &seller);
+    e.test.execute_expect_success(
+        e.test
+            .transaction()
+            .call_method(
+                seller.account,
+                "withdraw_non_fungible",
+                args![resource, ticket_id(1)],
+            )
+            .put_last_instruction_output_on_workspace("ticket")
+            .call_method(seller.account, "deposit", args![Workspace("ticket")])
+            .build_and_seal(&seller.key),
+        vec![seller.proof.clone()],
+    );
+    // And listing on a cancelled event is refused.
+    let resource = ticket_resource(&mut e, &seller);
+    let reason = e.test.execute_expect_failure(
+        e.test
+            .transaction()
+            .call_method(
+                seller.account,
+                "withdraw_non_fungible",
+                args![resource, ticket_id(1)],
+            )
+            .put_last_instruction_output_on_workspace("ticket")
+            .call_method(
+                e.event,
+                "list_resale",
+                args![Workspace("ticket"), seller.account, Amount::from(PRICE)],
+            )
+            .build_and_seal(&seller.key),
+        vec![seller.proof.clone()],
+    );
+    assert_reject_reason(reason, "cancelled");
+}
+
+#[test]
+fn early_withdrawal_blocked_while_refunds_are_open() {
+    let mut e = event_fixture();
+    let first = who(&mut e.test);
+    buy(&mut e, &first, PRICE);
+    // Epoch 100 is the refund deadline: refunds are still open, so
+    // no early withdrawal.
+    let reason = e.test.execute_expect_failure(
+        e.test
+            .transaction()
+            .call_method(
+                e.event,
+                "withdraw_organiser_early",
+                args![Amount::from(1u64)],
+            )
+            .build_and_seal(&e.creator.key),
+        vec![e.creator.proof.clone()],
+    );
+    assert_reject_reason(reason, "Refunds are still open");
+    // Past the deadline the same withdrawal works.
+    set_epoch(&mut e.test, 101);
+    e.test.execute_expect_success(
+        e.test
+            .transaction()
+            .call_method(
+                e.event,
+                "withdraw_organiser_early",
+                args![Amount::from(1u64)],
+            )
+            .build_and_seal(&e.creator.key),
+        vec![e.creator.proof.clone()],
+    );
+}
+
+#[test]
+fn buy_after_settle_fails() {
+    let mut e = event_fixture();
+    // Settle with no sales: epoch 100 is the event epoch, so settle
+    // is allowed.
+    settle_event(&mut e);
+    let buyer = who(&mut e.test);
+    let reason = e.test.execute_expect_failure(
+        e.test
+            .transaction()
+            .call_method(
+                buyer.account,
+                "withdraw",
+                args![TARI_TOKEN, Amount::from(PRICE)],
+            )
+            .put_last_instruction_output_on_workspace("pay")
+            .call_method(e.event, "buy", args![Workspace("pay")])
+            .build_and_seal(&buyer.key),
+        vec![buyer.proof.clone()],
+    );
+    assert_reject_reason(reason, "already settled");
+}
+
+#[test]
+fn pay_split_share_after_settle_fails() {
+    let mut e = event_fixture();
+    let leader = who(&mut e.test);
+    let friend = who(&mut e.test);
+    create_split(&mut e, &leader, 1, vec![leader.account, friend.account]);
+    settle_event(&mut e);
+    pay_share_fails(&mut e, &leader, 1, "already settled");
+}
+
+#[test]
+fn pay_split_share_after_cancel_fails() {
+    let mut e = event_fixture();
+    let leader = who(&mut e.test);
+    let friend = who(&mut e.test);
+    create_split(&mut e, &leader, 2, vec![leader.account, friend.account]);
+    cancel_event(&mut e);
+    pay_share_fails(&mut e, &leader, 2, "cancelled");
+}
+
+#[test]
+fn create_split_buy_after_settle_fails() {
+    let mut e = event_fixture();
+    let leader = who(&mut e.test);
+    let friend = who(&mut e.test);
+    settle_event(&mut e);
+    let reason = e.test.execute_expect_failure(
+        e.test
+            .transaction()
+            .call_method(
+                e.event,
+                "create_split_buy",
+                args![1u64, Amount::from(50u64), 2u64, 200u64, vec![leader.account, friend.account]],
+            )
+            .build_and_seal(&leader.key),
+        vec![leader.proof.clone()],
+    );
+    assert_reject_reason(reason, "already settled");
+}
+
+#[test]
+fn refund_pays_resale_price_and_frees_a_seat() {
+    let mut e = event_fixture();
+    let seller = who(&mut e.test);
+    let buyer = who(&mut e.test);
+    buy(&mut e, &seller, PRICE);
+    list_ticket(&mut e, &seller, 1, 50);
+    // Buyer takes the resale at 50, not face value.
+    let buyer_before = balance(&e, &buyer);
+    e.test.execute_expect_success(
+        e.test
+            .transaction()
+            .call_method(
+                buyer.account,
+                "withdraw",
+                args![TARI_TOKEN, Amount::from(50u64)],
+            )
+            .put_last_instruction_output_on_workspace("pay")
+            .call_method(e.event, "buy_resale", args![ticket_id(1), Workspace("pay")])
+            .put_last_instruction_output_on_workspace("out")
+            .call_method(buyer.account, "deposit", args![Workspace("out.0")])
+            .call_method(buyer.account, "deposit", args![Workspace("out.1")])
+            .build_and_seal(&buyer.key),
+        vec![buyer.proof.clone()],
+    );
+    assert_eq!(balance(&e, &buyer), buyer_before - Amount::from(50u64));
+    // Refund: the buyer gets 50 back, not the 100 face value.
+    let before_refund = balance(&e, &buyer);
+    refund_ticket(&mut e, &buyer, 1);
+    assert_eq!(
+        balance(&e, &buyer),
+        before_refund + Amount::from(50u64)
+    );
+    // The seat is free again: sold is back to 0 and two fresh buys fit.
+    let (sold, _, _): (u64, u64, Amount) = e.test.call_method(
+        e.event,
+        "stats",
+        args![],
+        vec![buyer.proof.clone()],
+    );
+    assert_eq!(sold, 0);
+    let third = who(&mut e.test);
+    buy(&mut e, &third, PRICE);
+    buy(&mut e, &buyer, PRICE);
+    let (sold, _, _): (u64, u64, Amount) = e.test.call_method(
+        e.event,
+        "stats",
+        args![],
+        vec![buyer.proof.clone()],
+    );
+    assert_eq!(sold, 2);
 }
