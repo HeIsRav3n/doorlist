@@ -814,6 +814,57 @@ describe("security audit 2026-11-25", () => {
     expect(collectibles).toHaveLength(1);
   });
 
+  test("door scan of DL3RYP1WZT against the demo event is valid, against another event it is invalid", async () => {
+    // Regression, 2026-11-29: the live scan of this real on-chain
+    // ticket was checked against the wrong event (Rooftop, id 2)
+    // because OrganiserTab hid the demo event, and checkIn returned
+    // invalid. Against its own event (id 1) it is valid.
+    const db = await freshDb();
+    const { actions } = await import("../actions-ported");
+    const schema = await import("../schema");
+    const member = await signUpMember(db, "audit_door2", "audit-door2@example.com");
+    const { eventId } = await seedEventWithType(db);
+    const other = await db.insert(schema.events).values({
+      title: "Audit Rooftop",
+      description: "",
+      cover: "rooftop",
+      category: "nightlife",
+      startsAt: new Date("2026-12-07T00:00:00.000Z"),
+      timezone: "WAT",
+      venueName: "Skyfall",
+      address: "",
+      locality: "Las Vegas",
+      lat: null,
+      lng: null,
+      entrance: "",
+      zone: "",
+      capacity: 30,
+      organiserName: "RAV3N",
+      venuePartner: "W Las Vegas",
+      organiserBps: 8000,
+      venueBps: 2000,
+      refundCutoffHours: 24,
+      status: "live",
+    }).returning({ id: schema.events.id });
+    await db.insert(schema.tickets).values({
+      eventId,
+      ticketTypeId: 1,
+      code: "DL3RYP1WZT",
+      holderName: "RAV3N",
+      source: "buy",
+      priceLockedTari: 10,
+      status: "valid",
+      buyerAccountId: member.id,
+    });
+    const ctx = ctxFor(member.sessionToken);
+    const otherEventId = other[0]!.id as number;
+    const wrong = await actions.checkIn.handler(db, { eventId: otherEventId, ticketCode: "DL3RYP1WZT", offline: false }, ctx);
+    expect(wrong.result).toBe("invalid");
+    const right = await actions.checkIn.handler(db, { eventId, ticketCode: "DL3RYP1WZT", offline: false }, ctx);
+    expect(right.result).toBe("valid");
+    expect(right.collectibleMinted).toBe(true);
+  });
+
   test("wallet discount only applies to the session holder of that account", async () => {
     const db = await freshDb();
     const { actions } = await import("../actions-ported");
