@@ -3,10 +3,11 @@
 // the UI and stored here.
 
 import {
-integer,
-real,
-sqliteTable,
-text,
+  integer,
+  real,
+  sqliteTable,
+  text,
+  uniqueIndex,
 } from "drizzle-orm/sqlite-core";
 
 const ts = (name: string) =>
@@ -130,9 +131,15 @@ export const tickets = sqliteTable("tickets", {
   // signed in. Null for guest buys and claim mints. Used so
   // listMyTickets returns only the caller's own tickets.
   buyerAccountId: integer("buyer_account_id"),
+  // Client-generated key for one buy intent (a UUID made once per
+  // BuyGuard acquisition, reused on a retry of that same intent).
+  // Null for old rows and buys without a key. The UNIQUE index
+  // below is the backstop against two concurrent replays both
+  // inserting: SQLite lets many NULLs through a UNIQUE index.
+  idempotencyKey: text("idempotency_key"),
   createdAt: ts("created_at"),
   checkedInAt: integer("checked_in_at", { mode: "timestamp_ms" }),
-});
+}, (t) => [uniqueIndex("tickets_idempotency_key_unique").on(t.idempotencyKey)]);
 
 export const claimLinks = sqliteTable("claim_links", {
   id: integer("id").primaryKey({ autoIncrement: true }),

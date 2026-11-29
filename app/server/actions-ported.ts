@@ -37,6 +37,19 @@ function code(prefix: string): string {
   return `${prefix}${rand()}${rand()}`;
 }
 
+// Drizzle wraps a failed query in its own error whose message is the
+// SQL, with the database error on `.cause`. Walk the chain so a
+// UNIQUE violation is recognised wherever it sits.
+function errorMessageChain(e: unknown): string {
+  let out = "";
+  let cur: any = e;
+  while (cur) {
+    out += ` ${typeof cur.message === "string" ? cur.message : ""}`;
+    cur = cur.cause;
+  }
+  return out;
+}
+
 // Wallet discount: a buyer whose Doorlist account has a linked Tari wallet
 // pays 25% less on ticket purchases. The server is the source of truth: it
 // reads the wallet state from the account row, never from the client.
@@ -1536,6 +1549,10 @@ export const actions = {
       buyerAccountId: z.number().int().positive().nullable().default(null),
       txId: z.string().trim().max(120).default(""),
       network: z.string().trim().max(40).default(""),
+      // 2026-11-29: real idempotency. The client makes one UUID per
+      // buy intent and reuses it on a retry of that same intent.
+      // Empty means no key: the buy behaves exactly as before.
+      idempotencyKey: z.string().trim().max(128).optional().default(""),
     }),
     response: z.object({
       id: z.number(),
@@ -1607,57 +1624,124 @@ export const actions = {
       // check runs before anything is issued. App tickets (no payment
       // id, or no event on Tari) keep working exactly as before, with
       // no indexer call.
+      // Idempotency 2026-11-29: the key is a UUID the client makes
+      // once per buy intent and reuses on a retry of that same
+      // intent, never for a new buy. The key is scoped globally
+      // because a UUID minted per intent cannot collide with
+      // another member's intent, so a replayed key always means
+      // this same buy. A replay returns the ticket already issued
+      // for it, with its stored price, and never re-checks the
+      // payment or counts against the sold-out limit. Direct
+      // handler calls bypass the zod default, so normalise here.
+      const rawKey =
+        typeof (args as { idempotencyKey?: unknown }).idempotencyKey ===
+        "string"
+          ? ((args as { idempotencyKey: string }).idempotencyKey ?? "").trim()
+          : "";
+      if (rawKey.length > 128) {
+        throw new Error("That buy reference is too long. Try the buy again.");
+      }
+      const idempotencyKey = rawKey === "" ? null : rawKey;
+      const replayResponse = (row: typeof schema.tickets.$inferSelect) => ({
+        id: row.id,
+        code: row.code,
+        txId: row.txId,
+        network: row.network,
+        priceChargedTari: row.priceLockedTari,
+        discountTari: row.discountTari,
+        walletDiscount: row.discountTari > 0,
+      });
+      // The transaction runner and the db share the select API.
+      const findByKey = async (runner: any) =>
+        idempotencyKey
+          ? (
+              await runner
+                .select()
+                .from(schema.tickets)
+                .where(eq(schema.tickets.idempotencyKey, idempotencyKey))
+            )[0] ?? null
+          : null;
+      if (idempotencyKey) {
+        const existing = await findByKey(db);
+        if (existing) return replayResponse(existing);
+      }
       if (onChainEvent) {
         await verifyOnChainPayment(
           args.txId,
           cfgRows[0]?.network ?? "esmeralda",
         );
       }
-      const ticketCode = code("DL");
       // Audit 2026-11-25: the sold-out check and the insert used to be
       // two separate statements, so two simultaneous buys could both
       // pass the check and oversell a type. They now run in one
-      // transaction, so the count is re-read inside it.
-      const row = await db.transaction(async (tx) => {
-        const sold = await tx
-          .select()
-          .from(schema.tickets)
-          .where(eq(schema.tickets.ticketTypeId, type.id));
-        const activeCount = sold.filter((t) => t.status !== "refunded").length;
-        if (activeCount >= type.quantity) {
-          throw new Error("That ticket type is sold out.");
-        }
-        const inserted = await tx
-          .insert(schema.tickets)
-          .values({
-            eventId: ev.id,
-            ticketTypeId: type.id,
+      // transaction, so the count is re-read inside it. The replay
+      // lookup runs inside the same transaction, before the sold-out
+      // check, so a replay is answered even when the type has since
+      // sold out.
+      let result: ReturnType<typeof replayResponse> | null = null;
+      try {
+        result = await db.transaction(async (tx) => {
+          if (idempotencyKey) {
+            const existing = await findByKey(tx);
+            if (existing) return replayResponse(existing);
+          }
+          const sold = await tx
+            .select()
+            .from(schema.tickets)
+            .where(eq(schema.tickets.ticketTypeId, type.id));
+          const activeCount = sold.filter((t) => t.status !== "refunded").length;
+          if (activeCount >= type.quantity) {
+            throw new Error("That ticket type is sold out.");
+          }
+          const ticketCode = code("DL");
+          const inserted = await tx
+            .insert(schema.tickets)
+            .values({
+              eventId: ev.id,
+              ticketTypeId: type.id,
+              code: ticketCode,
+              holderName: args.holderName,
+              source: "buy",
+              priceLockedTari: priceCharged,
+              discountTari: discount,
+              paidWithWallet: args.txId !== "" || walletDiscount ? 1 : 0,
+              fiatLocked: type.fiatLabel,
+              status: "valid",
+              txId: args.txId,
+              network: args.network,
+              buyerAccountId,
+              idempotencyKey,
+            })
+            .returning({ id: schema.tickets.id });
+          const id = inserted[0]?.id;
+          if (!id) return null;
+          return {
+            id,
             code: ticketCode,
-            holderName: args.holderName,
-            source: "buy",
-            priceLockedTari: priceCharged,
-            discountTari: discount,
-            paidWithWallet: args.txId !== "" || walletDiscount ? 1 : 0,
-            fiatLocked: type.fiatLabel,
-            status: "valid",
             txId: args.txId,
             network: args.network,
-            buyerAccountId,
-          })
-          .returning({ id: schema.tickets.id });
-        return inserted[0] ?? null;
-      });
-      if (!row) throw new Error("Could not issue the ticket.");
+            priceChargedTari: priceCharged,
+            discountTari: discount,
+            walletDiscount,
+          };
+        });
+      } catch (e) {
+        // UNIQUE backstop: a concurrent replay inserted between our
+        // lookup and our insert, so our insert hit the index. The
+        // failed insert rolled back; re-read and return the ticket
+        // that won instead of reporting a second buy.
+        if (
+          idempotencyKey &&
+          errorMessageChain(e).includes("UNIQUE constraint failed")
+        ) {
+          const existing = await findByKey(db);
+          if (existing) return replayResponse(existing);
+        }
+        throw e;
+      }
+      if (!result) throw new Error("Could not issue the ticket.");
       ctx.invalidateQueries();
-      return {
-        id: row.id,
-        code: ticketCode,
-        txId: args.txId,
-        network: args.network,
-        priceChargedTari: priceCharged,
-        discountTari: discount,
-        walletDiscount,
-      };
+      return result;
     },
   },
 

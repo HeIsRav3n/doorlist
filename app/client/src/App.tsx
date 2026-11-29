@@ -50,6 +50,7 @@ import {
   buyAppTicket,
   buyOnChainOrFail,
   decideBuyPath,
+  newIdempotencyKey,
   onChainTicketPrice,
 } from "./buy-ticket";
 import type { PlaceRef } from "./components";
@@ -2631,6 +2632,15 @@ function TicketTypeCard({
   const [buyChoice, setBuyChoice] = useState(false);
   const [linkingWallet, setLinkingWallet] = useState(false);
   const buyGuardRef = useRef(new BuyGuard());
+  // One idempotency key per buy intent: made once when a buy
+  // starts, reused on a retry of that same intent (the server
+  // returns the ticket already issued instead of a second one),
+  // cleared when the buy succeeds so a new buy gets a new key.
+  const buyKeyRef = useRef<string | null>(null);
+  const ensureBuyKey = () => {
+    if (!buyKeyRef.current) buyKeyRef.current = newIdempotencyKey();
+    return buyKeyRef.current;
+  };
   const payCancelRef = useRef(false);
   const queryClient = useQueryClient();
   const left = type.quantity - type.sold;
@@ -2676,12 +2686,18 @@ function TicketTypeCard({
         buyerAccountId: profile?.accountId ?? null,
         txId: pay.txId,
         network: pay.network,
+        // The key for this buy intent, made when the buy started:
+        // a retry of the same intent reuses it, so the server
+        // returns the ticket already issued instead of a second one.
+        idempotencyKey: buyKeyRef.current ?? "",
       }),
     onSuccess: (r) => {
       setBoughtCode(r.code);
       setBoughtTx(r.txId);
       setBoughtSaved(r.discountTari);
       setBuyError("");
+      // This intent is done: a later buy on this card gets a new key.
+      buyKeyRef.current = null;
     },
     onError: (e) => setBuyError(e.message),
     // The guard is released when the buy settles, not when the
@@ -2703,6 +2719,7 @@ function TicketTypeCard({
     // One buy at a time: a second fast tap is refused before anything
     // starts, so a double tap can never issue two tickets.
     if (!buyGuardRef.current.tryStart()) return;
+    ensureBuyKey();
     payCancelRef.current = false;
     setBuyError("");
     try {
@@ -2774,6 +2791,7 @@ function TicketTypeCard({
       return;
     }
     if (!buyGuardRef.current.tryStart()) return;
+    ensureBuyKey();
     payCancelRef.current = false;
     setBuyError("");
     setLinkingWallet(true);
@@ -2930,6 +2948,7 @@ function TicketTypeCard({
                     // a fast double tap could otherwise issue two
                     // app tickets. The guard releases on settle.
                     if (!buyGuardRef.current.tryStart()) return;
+                    ensureBuyKey();
                     setBuyChoice(false);
                     buyAppTicket({
                       confirmed: true,
