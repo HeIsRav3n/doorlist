@@ -167,6 +167,44 @@ describe("buyAppTicket", () => {
   });
 });
 
+describe("on-chain buy deposits the ticket bucket", () => {
+  // Source guard: buy returns (ticket, change) and a bucket left on
+  // the workspace fails the whole transaction with DanglingResources
+  // — the live buy on 2026-11-29 (tx f9fcec43…) died exactly that
+  // way. Both buy paths must save buy's output and deposit offset 0,
+  // the ticket, into the buyer's account. The change bucket (offset
+  // 1) is empty at the exact face price and must never be deposited.
+  const appSrc = () => {
+    const dir = dirname(fileURLToPath(import.meta.url));
+    return readFileSync(join(dir, "App.tsx"), "utf-8");
+  };
+
+  test("plain path: withdraw, put-last 0, buy, put-last 1, deposit workspace 1 offset 0", () => {
+    const app = appSrc();
+    const plain = app.slice(app.indexOf("const submitted = await runTransactionRequest(p, {\n    kind: \"instructions\""));
+    expect(plain).toContain("buildWithdrawInstruction(account, tari.resourceAddress, rawAmount),");
+    expect(plain).toContain("buildPutLastOnWorkspace(0),");
+    expect(plain).toContain("buildBuyTicketInstruction(componentAddress, 0),");
+    expect(plain).toContain("buildPutLastOnWorkspace(1),");
+    expect(plain).toContain("buildDepositInstruction(account, 1, 0),");
+  });
+
+  test("stealth path: buy, put-last 2, deposit workspace 2 offset 0, account registered", () => {
+    const app = appSrc();
+    const stealth = app.slice(app.indexOf("kind: \"withdrawStealthAndExecute\""));
+    expect(stealth).toContain("buildBuyTicketInstruction(componentAddress, 0),");
+    expect(stealth).toContain("buildPutLastOnWorkspace(2),");
+    expect(stealth).toContain("buildDepositInstruction(account, 2, 0),");
+    expect(stealth).toContain("relatedComponents: [componentAddress, account],");
+  });
+
+  test("no deposit of the change bucket (offset 1) anywhere in the buy flow", () => {
+    const app = appSrc();
+    expect(app).not.toContain("buildDepositInstruction(account, 1, 1)");
+    expect(app).not.toContain("buildDepositInstruction(account, 2, 1)");
+  });
+});
+
 describe("newIdempotencyKey", () => {
   test("makes a fresh UUID-shaped key each time", () => {
     const a = newIdempotencyKey();

@@ -1,3 +1,52 @@
+## On-chain buy: deposit the ticket bucket 2026-11-29 (web port only)
+
+Root cause, proven by the live transaction, not a guess: buy attempt
+2026-11-29, tx
+f9fcec437bde31ba9036571e9fa936f2eab216e6f83a5952243c9f2dbffd6bb0,
+epoch 13498, fee 3023 uT, no ticket. ExecutionFailure code
+DanglingResources, message "1 dangling buckets remain after
+transaction execution". The transaction's own instructions, read
+back from the Esmeralda indexer, were withdraw, PutLast key 0, buy
+from workspace 0 — the plain path, no stealth. The template's buy
+returns (ticket, change): the payment was exactly 10 TARI so the
+change bucket is empty and the engine drops it, and the ticket NFT
+bucket was left with nowhere to go. A bucket must be deposited
+into a vault or it dangles, and the engine rejects the whole
+transaction. The buy itself ran; the sale window was open (epoch
+13498, saleEnd ~13510).
+
+Fix, client only, no template change (the template's own engine
+tests already execute buy + deposit and pass 18/18, see below):
+- New builders in client/src/tari-instructions.ts:
+  buildPutLastOnWorkspace(key) and buildDepositInstruction(account,
+  workspaceId, offset) — the account's "deposit" method with one
+  workspace argument.
+- Plain path in payOnChainBuyTicket: withdraw, PutLast 0, buy,
+  PutLast 1, deposit workspace {id: 1, offset: 0} into the buyer's
+  account. Only offset 0, the ticket, is deposited: the change
+  bucket (offset 1) is empty — the payment is always exactly the
+  face price — so depositing it is unnecessary risk.
+- Stealth path (withdrawStealthAndExecute followUpInstructions):
+  buy, PutLast 2, deposit workspace {id: 2, offset: 0} into the
+  buyer's account, and the account component is now read via
+  getConnectedAccountComponent() and added to relatedComponents.
+  The buy output is saved at id 2 because ids 0 and 1 are already
+  used there. The payment workspace id stays 0: the llms-full
+  integration doc says id 1 for withdrawStealthAndExecute while
+  the main integration page says id 0 — that conflict is
+  unresolved, the live failure was on the plain path, so the
+  payment id is left as it is.
+- Tests: 6 new (3 in tari-instructions.test.ts for the new
+  builders, 3 source guards in buy-ticket.test.ts for both buy
+  paths and for no deposit of offset 1). Full suite 180/180,
+  typecheck clean, build clean.
+- Strongest verification available: the template's Rust engine
+  tests were run (cargo test, 18/18 pass), including
+  exact_payment_mints_ticket_and_returns_no_change, which executes
+  buy at the exact price and deposits the ticket bucket back into
+  the buyer's account — the same deposit this client fix now
+  performs. No template code was changed.
+
 ## Fresh demo event on Tari 2026-11-29 (web port only)
 
 Root cause, proven by the user's live screenshot 2026-11-29

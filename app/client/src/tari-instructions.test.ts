@@ -10,6 +10,8 @@ import { describe, expect, test } from "vitest";
 import {
   buildBuyTicketInstruction,
   buildCreateEventInstruction,
+  buildDepositInstruction,
+  buildPutLastOnWorkspace,
   buildWithdrawInstruction,
   literalAmount,
   literalComponentAddress,
@@ -157,6 +159,39 @@ describe("buy and withdraw instructions", () => {
         args: [{ Workspace: { id: 0, offset: null } }],
       },
     });
+  });
+
+  test("put-last saves the previous output under the given key", () => {
+    expect(buildPutLastOnWorkspace(1)).toEqual({
+      PutLastInstructionOutputOnWorkspace: { key: 1 },
+    });
+    expect(buildPutLastOnWorkspace(2)).toEqual({
+      PutLastInstructionOutputOnWorkspace: { key: 2 },
+    });
+  });
+
+  test("deposit calls the account deposit method with the workspace bucket", () => {
+    // Offset 0 is the ticket bucket of buy's (ticket, change) tuple.
+    expect(buildDepositInstruction(ACCOUNT, 1, 0)).toEqual({
+      CallMethod: {
+        call: { Address: ACCOUNT },
+        method: "deposit",
+        args: [{ Workspace: { id: 1, offset: 0 } }],
+      },
+    });
+    expect(buildDepositInstruction(ACCOUNT, 2, 0)).toEqual({
+      CallMethod: {
+        call: { Address: ACCOUNT },
+        method: "deposit",
+        args: [{ Workspace: { id: 2, offset: 0 } }],
+      },
+    });
+  });
+
+  test("deposit refuses an otl_ address instead of sending a bad payload", () => {
+    expect(() => buildDepositInstruction("otl_wallet_address", 1, 0)).toThrow(
+      /component address/,
+    );
   });
 
   test("withdraw encodes resource and amount as literals, not raw strings", () => {
