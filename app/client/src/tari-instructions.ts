@@ -255,6 +255,34 @@ export function buildBuyTicketInstruction(
   };
 }
 
+/** Saves the previous instruction's output on the workspace under `key`,
+    so a later instruction can take it as a workspace argument. */
+export function buildPutLastOnWorkspace(key: number): TariInstruction {
+  return { PutLastInstructionOutputOnWorkspace: { key } };
+}
+
+/** Deposits the bucket at workspace (id, offset) into an account
+    component: the account's "deposit" method, one workspace argument.
+    This is how a ticket NFT bought from the event component reaches
+    the buyer's account. The template's buy returns (ticket, change):
+    offset 0 is the ticket, offset 1 is the change. */
+export function buildDepositInstruction(
+  accountComponent: string,
+  workspaceId: number,
+  offset: number | null = 0,
+): TariInstruction {
+  if (!accountComponent.startsWith("component_")) {
+    throw new Error("A deposit is called on a component address, not a wallet address. Nothing was sent.");
+  }
+  return {
+    CallMethod: {
+      call: { Address: accountComponent },
+      method: "deposit",
+      args: [workspaceArg(workspaceId, offset)],
+    },
+  };
+}
+
 /** An account withdraw call: resource + amount, both as literals. */
 export function buildWithdrawInstruction(
   accountComponent: string,

@@ -42,6 +42,8 @@ import { decodeQrImageData, getBarcodeDetector } from "./qr-scan";
 import {
   buildBuyTicketInstruction,
   buildCreateEventInstruction,
+  buildDepositInstruction,
+  buildPutLastOnWorkspace,
   buildWithdrawInstruction,
 } from "./tari-instructions";
 import { classifyDryRunError, withTimeout } from "./dry-run";
@@ -5564,7 +5566,16 @@ function findComponentAddressIn(value: unknown): string {
     instruction is built by ./tari-instructions, in the wallet's own
     shape: CallMethod with { call: { Address } }, and every argument
     a { Literal } of its CBOR bytes (raw strings and numbers do not
-    deserialize). */
+    deserialize).
+    Buy returns (ticket, change), and a bucket left on the workspace
+    with nowhere to go fails the whole transaction with
+    DanglingResources — that is what killed the live buy on
+    2026-11-29 (tx f9fcec43…, "1 dangling buckets remain after
+    transaction execution"). So after buy, the ticket bucket (offset
+    0) is deposited into the buyer's account. The change bucket
+    (offset 1) is NOT deposited: the payment is always exactly the
+    face price in this code, so the change bucket is empty, and
+    depositing an empty bucket is unnecessary risk. */
 async function payOnChainBuyTicket(
   amountTari: number,
   componentAddress: string,
@@ -5605,6 +5616,16 @@ async function payOnChainBuyTicket(
   })();
 
   if (stealthAmount > 0n) {
+    // The ticket bucket needs a home too, and it can only be
+    // deposited into the buyer's account, so the account component
+    // is read here and registered as a related component. The buy
+    // output is saved at workspace id 2: ids 0 and 1 are already
+    // used by the withdrawStealthAndExecute follow-up. The payment
+    // workspace id stays 0: the llms-full integration doc says id 1
+    // for withdrawStealthAndExecute while the main integration page
+    // says id 0, and that conflict is unresolved — the live failure
+    // was on the plain path, so the payment id is left as it is.
+    const account = await getConnectedAccountComponent();
     const submitted = await runTransactionRequest(p, {
       kind: "withdrawStealthAndExecute",
       resourceAddress: tari.resourceAddress,
@@ -5614,8 +5635,10 @@ async function payOnChainBuyTicket(
         // The revealed bucket lands on the workspace at id 0 (the
         // integration docs name id 0 for withdrawStealthAndExecute).
         buildBuyTicketInstruction(componentAddress, 0),
+        buildPutLastOnWorkspace(2),
+        buildDepositInstruction(account, 2, 0),
       ],
-      relatedComponents: [componentAddress],
+      relatedComponents: [componentAddress, account],
       maxFee: "200000",
     });
     return String(submitted.transactionId);
@@ -5626,8 +5649,14 @@ async function payOnChainBuyTicket(
     kind: "instructions",
     instructions: [
       buildWithdrawInstruction(account, tari.resourceAddress, rawAmount),
-      { PutLastInstructionOutputOnWorkspace: { key: 0 } },
+      buildPutLastOnWorkspace(0),
       buildBuyTicketInstruction(componentAddress, 0),
+      // Buy returns (ticket, change): save the tuple at key 1 and
+      // deposit only offset 0, the ticket, into the buyer's account.
+      // The change bucket (offset 1) is empty — the payment is
+      // always exactly the face price — so it is not deposited.
+      buildPutLastOnWorkspace(1),
+      buildDepositInstruction(account, 1, 0),
     ],
     maxFee: "200000",
   });
