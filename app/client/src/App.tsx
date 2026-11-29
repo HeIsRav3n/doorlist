@@ -58,7 +58,6 @@ import {
   buyAppTicket,
   buyOnChainOrFail,
   decideBuyPath,
-  newIdempotencyKey,
   onChainTicketPrice,
 } from "./buy-ticket";
 import type { PlaceRef } from "./components";
@@ -344,7 +343,6 @@ export function App() {
       {showProfile && (
         <ProfileSheet
           profile={profile}
-          collectibleCount={collectibles.length}
           onClose={() => setShowProfile(false)}
           onGuide={openGuide}
         />
@@ -505,8 +503,11 @@ function AccountPanel({
   const [noWallet, setNoWallet] = useState(false);
   // A wallet the member has already connected on the join screen,
   // kept while they finish the nickname, tag and PIN, so finishing
-  // the join never has to open Sapient a second time.
-  const [pendingWallet, setPendingWallet] = useState<WalletConn | null>(null);
+  // the join never has to open Sapient a second time. It carries the
+  // ownership proof with it: the proof is single-use and bound to
+  // the challenge, so a pending wallet without its proof cannot
+  // finish the join.
+  const [pendingWallet, setPendingWallet] = useState<ProvenWalletConn | null>(null);
   const [formMsg, setFormMsg] = useState("");
 
   const refreshProfile = () =>
@@ -565,8 +566,14 @@ function AccountPanel({
     onError: (e) => setFormMsg(friendlyAuthError(e.message)),
   });
   const walletSignIn = useMutation({
-    mutationFn: async (walletAddress: string) =>
-      await api.signInWithWallet({ walletAddress, deviceLabel: "This phone" }),
+    mutationFn: async (w: ProvenWalletConn) =>
+      await api.signInWithWallet({
+        walletAddress: w.walletAddress,
+        deviceLabel: "This phone",
+        challenge: w.challenge,
+        publicNonce: w.publicNonce,
+        signature: w.signature,
+      }),
     onSuccess: (data) => {
       if (data.sessionToken) setSessionToken(data.sessionToken);
       refreshProfile();
@@ -575,7 +582,7 @@ function AccountPanel({
     onError: (e) => setWalletNote(friendlyAuthError(e.message)),
   });
   const walletSignUp = useMutation({
-    mutationFn: async (w: WalletConn) =>
+    mutationFn: async (w: ProvenWalletConn) =>
       await api.signUpWithWallet({
         displayName: displayName.trim(),
         handle: handle.trim(),
@@ -588,6 +595,9 @@ function AccountPanel({
         avatarHue,
         avatarImageDataBase64: uploadPhoto?.dataBase64 ?? "",
         avatarImageMimeType: uploadPhoto?.mimeType ?? "",
+        challenge: w.challenge,
+        publicNonce: w.publicNonce,
+        signature: w.signature,
       }),
     onSuccess: (data) => {
       if (data.sessionToken) setSessionToken(data.sessionToken);
@@ -638,13 +648,13 @@ function AccountPanel({
     setNoWallet(false);
     setWalletBusy(true);
     try {
-      const w = await connectSapientWallet();
+      const w = await connectSapientWalletProven();
       setPendingWallet(w);
       if (!walletFormProblem()) {
         walletSignUp.mutate(w);
       } else {
         setWalletNote(
-          "Your wallet is connected. Now add your nickname, your user tag and a PIN above, then tap Create your account to finish joining. You will not be asked to open Sapient again.",
+          "Your wallet is connected and proven. Now add your nickname, your user tag and a PIN above, then tap Create your account to finish joining. You will not be asked to open Sapient again.",
         );
       }
     } catch (e) {
@@ -664,8 +674,8 @@ function AccountPanel({
     setNoWallet(false);
     setWalletBusy(true);
     try {
-      const w = await connectSapientWallet();
-      walletSignIn.mutate(w.walletAddress);
+      const w = await connectSapientWalletProven();
+      walletSignIn.mutate(w);
     } catch (e) {
       const raw = e instanceof Error ? e.message : "";
       if (raw.includes("No Tari wallet found")) {
@@ -1698,7 +1708,7 @@ const WALLET_STEPS: [string, string][] = [
   ],
   [
     "Come back here and connect",
-    "Tap Join with Tari wallet, or open your profile and tap Connect wallet. Doorlist is a web app, so Sapient answers from where it lives: the extension opens in this browser, on a phone Sapient itself opens for your approval, and on a computer a code appears for Sapient on a phone to scan. Approving only shares your wallet address. It moves no money. If pairing cannot run where you are, your profile also takes your wallet address pasted by hand.",
+    "Tap Join with Tari wallet, or open your profile and tap Connect wallet. Doorlist is a web app, so Sapient answers from where it lives: the extension opens in this browser, on a phone Sapient itself opens for your approval, and on a computer a code appears for Sapient on a phone to scan. Approving only shares your wallet address and signs a proof that the wallet is yours. It moves no money.",
   ],
   [
     "Buy tickets at the wallet price",
@@ -2642,13 +2652,22 @@ function TicketTypeCard({
   const [buyChoice, setBuyChoice] = useState(false);
   const [linkingWallet, setLinkingWallet] = useState(false);
   const buyGuardRef = useRef(new BuyGuard());
-  // One idempotency key per buy intent: made once when a buy
-  // starts, reused on a retry of that same intent (the server
-  // returns the ticket already issued instead of a second one),
-  // cleared when the buy succeeds so a new buy gets a new key.
+  // One buy intent per buy: the key is issued by the SERVER
+  // (startBuyIntent), not made up on the client — a client-chosen
+  // key used to be a bearer credential anyone could replay. The key
+  // is made once when a buy starts, reused on a retry of that same
+  // intent (the server returns the ticket already issued instead of
+  // a second one), and cleared when the buy succeeds so a new buy
+  // gets a new key.
   const buyKeyRef = useRef<string | null>(null);
-  const ensureBuyKey = () => {
-    if (!buyKeyRef.current) buyKeyRef.current = newIdempotencyKey();
+  const ensureBuyIntent = async () => {
+    if (!buyKeyRef.current) {
+      const intent = await api.startBuyIntent({
+        ticketTypeId: type.id,
+        buyerAccountId: profile?.accountId ?? null,
+      });
+      buyKeyRef.current = intent.idempotencyKey;
+    }
     return buyKeyRef.current;
   };
   const payCancelRef = useRef(false);
@@ -2729,10 +2748,13 @@ function TicketTypeCard({
     // One buy at a time: a second fast tap is refused before anything
     // starts, so a double tap can never issue two tickets.
     if (!buyGuardRef.current.tryStart()) return;
-    ensureBuyKey();
     payCancelRef.current = false;
     setBuyError("");
     try {
+      // The server issues the intent key first: without it the buy
+      // is refused, so a failed intent stops everything before any
+      // payment is attempted.
+      await ensureBuyIntent();
       if (buyPath === "app-record-choice") {
         // The event is on Tari but no wallet is linked. Never issue
         // an app ticket silently here: stop and ask first.
@@ -2787,6 +2809,10 @@ function TicketTypeCard({
       } finally {
         setPayBusy(false);
       }
+    } catch (e) {
+      // The buy intent itself failed (sold out, or the server refused
+      // it): nothing was paid and nothing was issued.
+      setBuyError(e instanceof Error ? e.message : "Could not start the buy. Try again.");
     } finally {
       buyGuardRef.current.finish();
     }
@@ -2801,13 +2827,16 @@ function TicketTypeCard({
       return;
     }
     if (!buyGuardRef.current.tryStart()) return;
-    ensureBuyKey();
     payCancelRef.current = false;
     setBuyError("");
     setLinkingWallet(true);
     try {
+      // The server issues the intent key first: without it the buy
+      // is refused, so a failed intent stops everything before any
+      // payment is attempted.
+      await ensureBuyIntent();
       const w = await withTimeout(
-        connectSapientWallet(),
+        connectSapientWalletProven(),
         120000,
         "The wallet did not answer in 2 minutes, so nothing was bought. Try again in a moment.",
       );
@@ -2815,6 +2844,9 @@ function TicketTypeCard({
         accountId: profile.accountId,
         walletAddress: w.walletAddress,
         network: w.network,
+        challenge: w.challenge,
+        publicNonce: w.publicNonce,
+        signature: w.signature,
       });
       queryClient.invalidateQueries({ queryKey: ["profile"] });
       setBuyChoice(false);
@@ -2953,17 +2985,29 @@ function TicketTypeCard({
                   type="button"
                   disabled={buy.isPending || payBusy}
                   onClick={() => {
-                    // Same single flight guard as Buy ticket: the
-                    // disabled flag only flips after a re-render, so
-                    // a fast double tap could otherwise issue two
-                    // app tickets. The guard releases on settle.
-                    if (!buyGuardRef.current.tryStart()) return;
-                    ensureBuyKey();
-                    setBuyChoice(false);
-                    buyAppTicket({
-                      confirmed: true,
-                      issueTicket: (pay) => buy.mutate(pay),
-                    });
+                    void (async () => {
+                      // Same single flight guard as Buy ticket: the
+                      // disabled flag only flips after a re-render, so
+                      // a fast double tap could otherwise issue two
+                      // app tickets. The guard releases on settle.
+                      if (!buyGuardRef.current.tryStart()) return;
+                      try {
+                        await ensureBuyIntent();
+                      } catch (e) {
+                        setBuyError(
+                          e instanceof Error
+                            ? e.message
+                            : "Could not start the buy. Try again.",
+                        );
+                        buyGuardRef.current.finish();
+                        return;
+                      }
+                      setBuyChoice(false);
+                      buyAppTicket({
+                        confirmed: true,
+                        issueTicket: (pay) => buy.mutate(pay),
+                      });
+                    })();
                   }}
                   className="rounded-full border border-[var(--border)] px-4 py-2 text-sm font-bold"
                 >
@@ -5233,7 +5277,20 @@ function walletErrorText(e: unknown, what: "connect" | "pay"): string {
       : "You closed Sapient without approving, so nothing was linked. Tap Connect and approve in Sapient to finish.";
   }
   if (raw.includes("No Tari wallet found") || raw.includes("Tari wallet unavailable")) {
-    return "No Tari wallet could reach this page. On a computer, install the free Sapient extension. On a phone, Sapient opens when you tap Connect. You can also paste your wallet address by hand in your profile.";
+    return "No Tari wallet could reach this page. On a computer, install the free Sapient extension. On a phone, Sapient opens when you tap Connect.";
+  }
+  // Security fix chain 2026-11-29 (C1/C2): the wallet could not prove
+  // it owns the address — it did not sign, it signed with another
+  // address, or the server refused the proof. Nothing was linked and
+  // nothing was signed in. PIN sign-in still works.
+  if (
+    raw.includes("ownership proof") ||
+    raw.includes("wallet proof") ||
+    raw.includes("does not match a challenge") ||
+    raw.includes("signWalletOwnershipChallenge") ||
+    raw.includes("different address than the one it shared")
+  ) {
+    return "Sapient could not prove this wallet is yours, so nothing was linked and nothing was signed in. Your account and tickets are unchanged. Sign in with your user tag and PIN instead, or tap Connect again and approve the proof inside Sapient.";
   }
   if (raw.includes("did not share an account")) {
     return "Sapient did not share an account. Tap Connect again and approve the request inside Sapient when it opens.";
@@ -5251,8 +5308,8 @@ function walletErrorText(e: unknown, what: "connect" | "pay"): string {
     raw.includes("__tariConnectorWC")
   ) {
     return what === "pay"
-      ? "The wallet bridge could not start in this browser, so nothing was paid. Your ticket is not booked yet. You can paste your wallet address by hand in your profile, or open Doorlist in your phone's browser and pay there."
-      : "The wallet bridge could not start in this browser, so nothing was linked. You can paste your wallet address by hand in your profile, or open Doorlist in your phone's browser and tap Connect there.";
+      ? "The wallet bridge could not start in this browser, so nothing was paid. Your ticket is not booked yet. Open Doorlist in your phone's browser and pay there."
+      : "The wallet bridge could not start in this browser, so nothing was linked. Open Doorlist in your phone's browser and tap Connect there.";
   }
   return raw || "The wallet did not answer. Nothing was changed. Try again in a moment.";
 }
@@ -5325,6 +5382,75 @@ async function connectSapientWallet(): Promise<WalletConn> {
     walletAddress: addr,
     network,
   };
+}
+
+/** Asks the wallet to prove it owns its address, for the server.
+    Security fix chain 2026-11-29 (C1/C2): a bare wallet address used
+    to be enough to sign in as anyone or link any address. Now the
+    server issues a one-time challenge (requestWalletChallenge) and
+    Sapient signs it with the wallet's key
+    (tari_signWalletOwnershipChallenge); the signature goes back with
+    the sign-in / sign-up / link call and the server verifies it
+    before anything is linked or signed in. A wallet that cannot sign
+    — an old Sapient, or an account the wallet only relays — fails
+    here with plain words and nothing is linked: there is no fallback
+    that trusts the address on its own. */
+type WalletProof = {
+  challenge: string;
+  publicNonce: string;
+  signature: string;
+};
+type ProvenWalletConn = WalletConn & WalletProof;
+
+async function proveWalletOwnership(
+  walletAddress: string,
+): Promise<WalletProof> {
+  const { challenge } = await api.requestWalletChallenge({ walletAddress });
+  const p = getTariProvider();
+  if (!p) {
+    throw new Error(
+      "No Tari wallet found in this browser. Install Sapient or open Doorlist inside Tari Universe, then try again.",
+    );
+  }
+  const proof = (await withTimeout(
+    p.request({
+      method: "tari_signWalletOwnershipChallenge",
+      params: { challenge },
+    }),
+    120000,
+    "The wallet did not answer in 2 minutes, so nothing was linked. Try again in a moment.",
+  )) as {
+    walletAddress?: string;
+    publicNonce?: string;
+    signature?: string;
+  };
+  if (
+    !proof ||
+    typeof proof.publicNonce !== "string" ||
+    typeof proof.signature !== "string"
+  ) {
+    throw new Error(
+      "The wallet did not sign the ownership proof. Approve it in Sapient and try again.",
+    );
+  }
+  if (proof.walletAddress && proof.walletAddress !== walletAddress) {
+    throw new Error(
+      "The wallet signed with a different address than the one it shared. Connect again.",
+    );
+  }
+  return {
+    challenge,
+    publicNonce: proof.publicNonce,
+    signature: proof.signature,
+  };
+}
+
+/** connectSapientWallet, plus the ownership proof the server now
+    requires before any wallet is linked or signed in with. */
+async function connectSapientWalletProven(): Promise<ProvenWalletConn> {
+  const w = await connectSapientWallet();
+  const proof = await proveWalletOwnership(w.walletAddress);
+  return { ...w, ...proof };
 }
 
 /** Asks the wallet to forget this page, best effort: the account link
@@ -5742,7 +5868,7 @@ function TariTab() {
   };
   const connectWallet = async () => {
     try {
-      const w = await connectSapientWallet();
+      const w = await connectSapientWalletProven();
       setAccounts([w.walletAddress]);
       setWalletAddress(w.walletAddress);
       setWalletNetwork(w.network);
@@ -5760,6 +5886,9 @@ function TariTab() {
             accountId: pid,
             walletAddress: w.walletAddress,
             network: w.network,
+            challenge: w.challenge,
+            publicNonce: w.publicNonce,
+            signature: w.signature,
           });
           queryClient.invalidateQueries({ queryKey: ["profile"] });
           setWalletMsg("Connected through Sapient, and linked to your account, so wallet prices and tickets on Tari work. Every payment still asks for your approval inside the wallet before anything is sent.");
@@ -5958,6 +6087,23 @@ function TariTab() {
         );
         return;
       }
+      // Security fix chain 2026-11-29 (H2): the new component is
+      // bound to the demo event it was created for, so the server can
+      // tell on-chain events from app events by the event row. The
+      // event is found by its title; if it is not in the list yet,
+      // the config still saves and the binding waits for the next
+      // save (the deploy migration backfills the seeded demo event
+      // from the saved config).
+      let demoEventId: number | undefined;
+      try {
+        const evs = await api.listEvents({});
+        demoEventId = evs.events.find(
+          (e) => e.title === "Doorlist Live Demo - First Door",
+        )?.id;
+      } catch {
+        // The config save below still stands; the binding is best
+        // effort here.
+      }
       await api.saveTariConfig({
         network: cfg?.network ?? "esmeralda",
         templateAddress: tpl,
@@ -5969,6 +6115,7 @@ function TariTab() {
         announcementUrl: cfg?.announcementUrl ?? "",
         announcementPlatform: cfg?.announcementPlatform ?? "none",
         licence: cfg?.licence ?? "MIT",
+        eventId: demoEventId,
       });
       setCreatedComponent(found);
       setCreatedTx(txId);
@@ -7278,9 +7425,6 @@ function WalletConnectPanel({
   const [checking, setChecking] = useState(false);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
-  const [manualOpen, setManualOpen] = useState(false);
-  const [manualAddress, setManualAddress] = useState("");
-  const [manualNetwork, setManualNetwork] = useState("mainnet");
 
   const runDetection = async () => {
     setChecking(true);
@@ -7297,19 +7441,22 @@ function WalletConnectPanel({
   }, []);
 
   const link = useMutation({
-    mutationFn: async (v: { walletAddress: string; network: string; via: "sapient" | "manual" }) =>
+    // Security fix chain 2026-11-29 (C2): linking takes the wallet's
+    // ownership proof. A pasted address alone can no longer link —
+    // only Sapient proving the wallet can.
+    mutationFn: async (v: ProvenWalletConn) =>
       await api.connectWallet({
         accountId: profile?.accountId ?? 0,
         walletAddress: v.walletAddress,
         network: v.network,
+        challenge: v.challenge,
+        publicNonce: v.publicNonce,
+        signature: v.signature,
       }),
-    onSuccess: (_d, v) => {
+    onSuccess: () => {
       setMsg(
-        v.via === "manual"
-          ? "Saved as your wallet address. It now counts as your connected wallet on this account: tickets you pay for with it cost 25% less, and you can sign in with it."
-          : "Connected. Sapient approved the link, and this address is now the wallet on your account: tickets you pay for with it cost 25% less, and you can sign in with it.",
+        "Connected. Sapient approved the link, and this address is now the wallet on your account: tickets you pay for with it cost 25% less, and you can sign in with it.",
       );
-      setManualOpen(false);
       queryClient.invalidateQueries({ queryKey: ["profile"] });
     },
     onError: (e) => setMsg(e.message),
@@ -7332,12 +7479,10 @@ function WalletConnectPanel({
     setMsg("");
     setBusy(true);
     try {
-      const w = await connectSapientWallet();
-      link.mutate({ ...w, via: "sapient" });
+      const w = await connectSapientWalletProven();
+      link.mutate(w);
     } catch (e) {
-      const raw = e instanceof Error ? e.message : "";
       setMsg(walletErrorText(e, "connect"));
-      if (raw.includes("No Tari wallet")) setManualOpen(true);
     } finally {
       setBusy(false);
       void runDetection();
@@ -7349,20 +7494,6 @@ function WalletConnectPanel({
     setMsg("");
     await disconnectSapientWallet();
     unlink.mutate();
-  };
-
-  const saveManual = () => {
-    if (!profile?.accountId) {
-      setMsg("Join with an account first, then save your wallet address here.");
-      return;
-    }
-    const addr = manualAddress.trim();
-    if (!addr.startsWith("otl_") || addr.length < 20) {
-      setMsg("That does not look like a Tari wallet address. Wallet addresses start with otl_ and run much longer than that. Copy the whole address from Sapient and paste it here.");
-      return;
-    }
-    setMsg("");
-    link.mutate({ walletAddress: addr, network: manualNetwork, via: "manual" });
   };
 
   const detectionText = checking
@@ -7379,7 +7510,7 @@ function WalletConnectPanel({
               ? "A Tari wallet is present on this page. Tap Connect to link it."
               : detection.state === "pairing"
                 ? "No wallet lives inside this web page, and that is normal. Tap Connect and Doorlist pairs with Sapient on a phone: on this phone Sapient opens for your approval, and on a computer a code appears for a phone to scan."
-                : "No Tari wallet can reach this page right now. The guide below shows how to get Sapient, or paste your wallet address by hand instead.";
+                : "No Tari wallet can reach this page right now. The guide below shows how to get Sapient.";
 
   return (
     <div className="mt-3 border-t border-[var(--border)] pt-3">
@@ -7454,15 +7585,15 @@ function WalletConnectPanel({
               still opens its own approval inside Sapient.
             </p>
             <p>
-              There are three ways in. Connect through Sapient in this
+              There are two ways in. Connect through Sapient in this
               browser. Pair with Sapient on a phone, by the Open Sapient
               button on the phone itself or by a code a phone can scan.
-              Or paste your wallet address by hand.
             </p>
             <p>
               Connecting through Sapient proves the wallet is yours,
-              because Sapient asks you to approve. An address pasted by
-              hand is recorded as yours on your word.
+              because Sapient asks you to approve a proof only your
+              wallet can sign. An address typed in by hand proves
+              nothing, so Doorlist no longer takes one.
             </p>
           </div>
           <span className="mt-3 flex flex-wrap gap-2">
@@ -7478,15 +7609,6 @@ function WalletConnectPanel({
             </button>
             <button
               type="button"
-              aria-label="Enter your wallet address by hand instead"
-              aria-expanded={manualOpen}
-              onClick={() => setManualOpen((v) => !v)}
-              className="dl-press rounded-full border border-[var(--border)] px-4 py-2 text-sm font-bold"
-            >
-              Enter address by hand
-            </button>
-            <button
-              type="button"
               aria-label="Check for a Sapient wallet again"
               disabled={checking}
               onClick={() => void runDetection()}
@@ -7495,50 +7617,6 @@ function WalletConnectPanel({
               {checking ? "Checking…" : "Check again"}
             </button>
           </span>
-          {manualOpen && (
-            <div className="mt-3 space-y-2">
-              <label className="block text-xs font-bold text-[var(--dim)]" htmlFor="pf-wallet-address">
-                Your Sapient wallet address
-              </label>
-              <input
-                id="pf-wallet-address"
-                {...FIELDS.connectWallet.walletAddress}
-                value={manualAddress}
-                onChange={(e) => setManualAddress(e.target.value)}
-                placeholder="otl_ and the rest of your address"
-                className="w-full rounded-2xl border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm break-all"
-                autoComplete="off"
-                spellCheck={false}
-              />
-              <p className="text-xs leading-relaxed text-[var(--dim)]">
-                Find it in Sapient under your account and copy the whole
-                thing. It starts with otl_ and runs long. This is your
-                wallet address only, never your 24 words. Doorlist has no
-                field for those and never will.
-              </p>
-              <div className="flex flex-wrap items-center gap-2">
-                <select
-                  aria-label="Network for the address you pasted"
-                  value={manualNetwork}
-                  onChange={(e) => setManualNetwork(e.target.value)}
-                  className="rounded-full border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm"
-                >
-                  <option value="mainnet">Mainnet</option>
-                  <option value="esmeralda">Esmeralda</option>
-                </select>
-                <button
-                  type="button"
-                  aria-label="Save this wallet address as your connected wallet"
-                  disabled={link.isPending}
-                  onClick={saveManual}
-                  className="dl-press rounded-full px-4 py-2 text-sm font-bold"
-                  style={{ background: "var(--plum)", color: "#f6f1e7" }}
-                >
-                  {link.isPending ? "Saving…" : "Save wallet address"}
-                </button>
-              </div>
-            </div>
-          )}
         </>
       )}
       {msg && (
@@ -7564,13 +7642,11 @@ function WalletConnectPanel({
 
 function ProfileSheet({
   profile,
-  collectibleCount,
   onClose,
   onSignedOut,
   onGuide,
 }: {
   profile: ProfileT | null;
-  collectibleCount: number;
   onClose: () => void;
   onSignedOut?: () => void;
   onGuide: () => void;
@@ -7593,11 +7669,14 @@ function ProfileSheet({
     mimeType: string;
     previewUrl: string;
   } | null>(null);
-  const [frame, setFrame] = useState<string>(profile?.frame ?? "none");
+  // Security fix chain 2026-11-29 (H8): the avatar frame is earned,
+  // never picked. It is set by the server when a Soon quest is
+  // claimed and shown here read-only; the picker that used to let
+  // any member set any frame, including VIP, is gone.
+  const earnedFrame = profile?.frame ?? "none";
   const [showOnMap, setShowOnMap] = useState(profile?.showOnMap ?? false);
   const [showInChat, setShowInChat] = useState(profile?.showInChat ?? true);
   const [error, setError] = useState("");
-  const framesUnlocked = collectibleCount > 0;
   const [authMsg, setAuthMsg] = useState("");
   const queryClient = useQueryClient();
   const signOut = useMutation({
@@ -7657,7 +7736,6 @@ function ProfileSheet({
         avatarStyle: style,
         avatarGender: gender,
         avatarHue: hue,
-        frame: frame as ProfileT["frame"],
         showOnMap,
         showInChat,
         avatarImageDataBase64: uploadPhoto?.dataBase64 ?? "",
@@ -7693,7 +7771,7 @@ function ProfileSheet({
             name={displayName || "You"}
             style={style}
             hue={hue}
-            frame={frame}
+            frame={earnedFrame}
             size={96}
             going
             imageUrl={profile?.avatarImageUrl ?? ""}
@@ -7706,7 +7784,7 @@ function ProfileSheet({
             {handle ? `@${handle}` : "no handle"} ·{" "}
             {gender === "female" ? "Female" : "Male"} ·{" "}
             {AVATAR_STYLE_LABEL[style] ?? style} style
-            {frame !== "none" && ` · ${frame} frame`}
+            {earnedFrame !== "none" && ` · ${earnedFrame} frame`}
           </p>
         </div>
 
@@ -7782,33 +7860,14 @@ function ProfileSheet({
           </div>
           )}
           <div>
-            <label className="mb-1 block text-xs font-bold text-[var(--dim)]" htmlFor="pf-frame">
+            <p className="mb-1 block text-xs font-bold text-[var(--dim)]">
               Frame: earned, not bought
-            </label>
-            <select
-              id="pf-frame"
-              value={frame}
-              onChange={(e) => setFrame(e.target.value)}
-              className={inputCls}
-            >
-              <option value="none">No frame</option>
-              <option value="bronze">Bronze</option>
-              <option value="silver">Silver</option>
-              <option value="gold" disabled={!framesUnlocked && frame !== "gold"}>
-                Gold: unlocks with a proof of attendance collectible
-              </option>
-              <option value="vip" disabled={!framesUnlocked && frame !== "vip"}>
-                VIP: unlocks with a proof of attendance collectible
-              </option>
-            </select>
-            {!framesUnlocked && (
-              <p className="mt-1 text-xs text-[var(--dim)]">
-                Frames are earned at real doors. Soon quests in Tickets,
-                under Play with Soon, turn your check ins and streaks into
-                frames, and a proof of attendance collectible unlocks Gold
-                and VIP here too.
-              </p>
-            )}
+            </p>
+            <p className="text-sm leading-relaxed">
+              {earnedFrame === "none"
+                ? "No frame yet. Frames are earned at real doors: Soon quests in Tickets, under Play with Soon, turn your check ins and streaks into frames, and a proof of attendance collectible unlocks Gold and VIP."
+                : `Your ${earnedFrame} frame, earned at a real door. Soon quests in Tickets, under Play with Soon, earn the next one.`}
+            </p>
           </div>
           {error && <p className="text-sm font-medium text-[var(--accent-text)]">{error}</p>}
           <button

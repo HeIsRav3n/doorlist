@@ -57,24 +57,6 @@ export function onChainTicketPrice(priceTari: number): number {
   return priceTari;
 }
 
-/** One buy intent, one key. The client makes a fresh UUID when a
-    buy starts (once per BuyGuard acquisition) and reuses it on a
-    retry of that same intent, so a retry that reaches the server
-    after the first call already issued the ticket gets the same
-    ticket back instead of a second one. A new buy gets a new key.
-    crypto.randomUUID is the source; the fallback only covers
-    browsers old enough not to have it. */
-export function newIdempotencyKey(): string {
-  try {
-    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-      return crypto.randomUUID();
-    }
-  } catch {
-    // Fall through to the fallback below.
-  }
-  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
-}
-
 /** One buy at a time per ticket card. React's disabled flag only
     flips after a re-render, so two fast taps could both start a buy
     before the button knew. This guard flips synchronously. */
