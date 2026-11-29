@@ -1,9 +1,13 @@
 import { describe, expect, test, vi } from "vitest";
+import { readFileSync } from "node:fs";
+import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   BuyGuard,
   buyAppTicket,
   buyOnChainOrFail,
   decideBuyPath,
+  newIdempotencyKey,
   onChainTicketPrice,
 } from "./buy-ticket";
 
@@ -160,5 +164,31 @@ describe("buyAppTicket", () => {
     buyAppTicket({ confirmed: true, issueTicket });
     expect(issueTicket).toHaveBeenCalledTimes(1);
     expect(issueTicket).toHaveBeenCalledWith({ txId: "", network: "" });
+  });
+});
+
+describe("newIdempotencyKey", () => {
+  test("makes a fresh UUID-shaped key each time", () => {
+    const a = newIdempotencyKey();
+    const b = newIdempotencyKey();
+    expect(a).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+    );
+    expect(b).not.toBe(a);
+  });
+
+  test("the ticket card keeps one key per buy intent and clears it on success", () => {
+    // Source guard: the key is made once when a buy starts, read by
+    // the buy mutation, and cleared only when the buy succeeds, so a
+    // retry of the same intent reuses it and a new buy gets a new one.
+    const dir = dirname(fileURLToPath(import.meta.url));
+    const app = readFileSync(join(dir, "App.tsx"), "utf-8");
+    expect(app).toContain("const buyKeyRef = useRef<string | null>(null);");
+    expect(app).toContain("buyKeyRef.current = newIdempotencyKey();");
+    expect(app).toContain("idempotencyKey: buyKeyRef.current ?? \"\",");
+    expect(app).toContain("buyKeyRef.current = null;");
+    // The key is minted at every buy entry point, including the
+    // stop-and-ask app ticket button, not only the main Buy button.
+    expect(app.match(/ensureBuyKey\(\);/g)?.length).toBeGreaterThanOrEqual(3);
   });
 });

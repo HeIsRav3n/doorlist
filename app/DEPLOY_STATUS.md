@@ -1,3 +1,46 @@
+## buyTicket idempotency key 2026-11-29 (web port only)
+
+Real idempotency, not a flag: the client makes one UUID per buy
+intent (newIdempotencyKey in client/src/buy-ticket.ts, once per
+BuyGuard acquisition) and reuses it on a retry of that same
+intent; a new buy gets a new key. The key rides in buyTicket
+args, validated as a string up to 128 chars.
+- Migration 0016_add_ticket_idempotency_key.sql: nullable
+  idempotency_key TEXT on tickets, plus UNIQUE index
+  tickets_idempotency_key_unique. SQLite lets many NULLs through
+  a UNIQUE index, so old rows (NULL) and buys without a key are
+  unaffected. The migration was applied to a throwaway copy of
+  the local database in /tmp first: column and index present,
+  a duplicate key rejected with UNIQUE constraint failed, two
+  NULL keys accepted. It runs on Render at deploy via the
+  existing migrate step; the live Turso database was never
+  touched from here.
+- Server (actions-ported.ts): a replayed key returns the ticket
+  already issued for it, with its stored price, code, tx id and
+  network, without re-checking the payment on the indexer and
+  without counting against the sold-out limit, so a replay is
+  answered even after the type sells out. The replay lookup runs
+  before the indexer check and again inside the same transaction
+  as the sold-out check and the insert. The UNIQUE index is the
+  backstop: if a concurrent replay inserts between the lookup
+  and the insert, the failed insert rolls back and the handler
+  re-reads and returns the ticket that won. (Drizzle wraps the
+  database error, so the catch walks the error-cause chain.)
+- Scope: the key is global, not per event or buyer, because a
+  UUID minted per intent cannot collide with another member's
+  intent — a replayed key always means this same buy.
+- Tests 147/147 (140 + 7 new: same key returns the same ticket
+  once, different keys buy two tickets, no key behaves as
+  before, the UNIQUE index rejects a duplicate and allows many
+  NULLs, an on-chain replay needs no second indexer call, a
+  replay after sell-out is answered, client key is UUID-shaped
+  and the card keeps one key per intent and clears it on
+  success). A live race hitting the UNIQUE backstop inside the
+  transaction is not covered by a test — races are not
+  deterministic in a test — it is covered by the index test plus
+  the catch, and the sequential replay tests cover the lookup
+  path. Typecheck clean, build clean.
+
 ## Upgrade review fixes 2026-11-29 (web port only)
 
 All ten items from the 2026-11-29 upgrade review, in the review's

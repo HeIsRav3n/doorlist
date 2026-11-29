@@ -932,6 +932,129 @@ describe("security audit 2026-11-25", () => {
     expect(await db.select().from(schema.tickets)).toHaveLength(1);
   });
 
+  test("buyTicket idempotency: the same key twice returns the same ticket, once", async () => {
+    const db = await freshDb();
+    const { actions } = await import("../actions-ported");
+    const schema = await import("../schema");
+    const { ticketTypeId } = await seedEventWithType(db);
+    const args = {
+      ticketTypeId,
+      holderName: "Audit Idem",
+      buyerAccountId: null,
+      txId: "",
+      network: "",
+      idempotencyKey: "key-first-buy-1",
+    };
+    const first = await actions.buyTicket.handler(db, args, baseCtx());
+    const second = await actions.buyTicket.handler(db, args, baseCtx());
+    expect(second.id).toBe(first.id);
+    expect(second.code).toBe(first.code);
+    expect(second.priceChargedTari).toBe(first.priceChargedTari);
+    const tickets = await db.select().from(schema.tickets);
+    expect(tickets).toHaveLength(1);
+    expect(tickets[0]!.idempotencyKey).toBe("key-first-buy-1");
+  });
+
+  test("buyTicket idempotency: different keys buy two tickets, no key buys as before", async () => {
+    const db = await freshDb();
+    const { actions } = await import("../actions-ported");
+    const schema = await import("../schema");
+    const { ticketTypeId } = await seedEventWithType(db);
+    const base = {
+      ticketTypeId,
+      holderName: "Audit Idem",
+      buyerAccountId: null,
+      txId: "",
+      network: "",
+    };
+    const one = await actions.buyTicket.handler(db, { ...base, idempotencyKey: "key-a" }, baseCtx());
+    const two = await actions.buyTicket.handler(db, { ...base, idempotencyKey: "key-b" }, baseCtx());
+    expect(two.id).not.toBe(one.id);
+    expect(two.code).not.toBe(one.code);
+    const plain1 = await actions.buyTicket.handler(db, base, baseCtx());
+    const plain2 = await actions.buyTicket.handler(db, base, baseCtx());
+    expect(plain2.id).not.toBe(plain1.id);
+    const tickets = await db.select().from(schema.tickets);
+    expect(tickets).toHaveLength(4);
+    expect(tickets.filter((t) => t.idempotencyKey === null)).toHaveLength(2);
+  });
+
+  test("buyTicket idempotency: the UNIQUE index rejects a second row with the same key", async () => {
+    const db = await freshDb();
+    const schema = await import("../schema");
+    const { eventId } = await seedEventWithType(db);
+    const row = {
+      eventId,
+      ticketTypeId: 1,
+      code: "DLIDEM1",
+      holderName: "Audit Idem",
+      source: "buy" as const,
+      priceLockedTari: 10,
+      status: "valid" as const,
+      idempotencyKey: "key-duplicate",
+    };
+    await db.insert(schema.tickets).values(row);
+    // Drizzle wraps the database error: the SQL is the message and
+    // the UNIQUE violation sits on .cause, so check the whole chain.
+    let caught: unknown = null;
+    try {
+      await db.insert(schema.tickets).values({ ...row, code: "DLIDEM2" });
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught).toBeInstanceOf(Error);
+    const chain = `${(caught as Error).message} ${((caught as any).cause?.message ?? "")}`;
+    expect(chain).toContain("UNIQUE constraint failed");
+    // And many NULL keys are still allowed through the same index.
+    await db.insert(schema.tickets).values({ ...row, code: "DLIDEM3", idempotencyKey: null });
+    await db.insert(schema.tickets).values({ ...row, code: "DLIDEM4", idempotencyKey: null });
+    expect(await db.select().from(schema.tickets)).toHaveLength(3);
+  });
+
+  test("buyTicket idempotency: an on-chain replay returns the ticket without a second indexer check", async () => {
+    const db = await freshDb();
+    const { actions } = await import("../actions-ported");
+    const { ticketTypeId } = await seedEventWithType(db);
+    await seedOnChainConfig(db);
+    const fetchMock = stubTxResult();
+    const args = {
+      ticketTypeId,
+      holderName: "Audit Chain",
+      buyerAccountId: null,
+      txId: "tx_live_payment_9",
+      network: "esmeralda",
+      idempotencyKey: "key-onchain-replay",
+    };
+    const first = await actions.buyTicket.handler(db, args, baseCtx());
+    expect(first.priceChargedTari).toBe(10);
+    const second = await actions.buyTicket.handler(db, args, baseCtx());
+    expect(second.id).toBe(first.id);
+    expect(second.code).toBe(first.code);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  test("buyTicket idempotency: a replay is answered even after the type sells out", async () => {
+    const db = await freshDb();
+    const { actions } = await import("../actions-ported");
+    const schema = await import("../schema");
+    const { ticketTypeId } = await seedEventWithType(db);
+    const base = {
+      ticketTypeId,
+      holderName: "Audit Idem",
+      buyerAccountId: null,
+      txId: "",
+      network: "",
+    };
+    const first = await actions.buyTicket.handler(db, { ...base, idempotencyKey: "key-soldout-1" }, baseCtx());
+    for (let i = 2; i <= 10; i++) {
+      await actions.buyTicket.handler(db, { ...base, idempotencyKey: `key-soldout-${i}` }, baseCtx());
+    }
+    expect(await db.select().from(schema.tickets)).toHaveLength(10);
+    const replay = await actions.buyTicket.handler(db, { ...base, idempotencyKey: "key-soldout-1" }, baseCtx());
+    expect(replay.id).toBe(first.id);
+    expect(await db.select().from(schema.tickets)).toHaveLength(10);
+  });
+
   test("check-in never mints a second collectible for a ticket that already has one", async () => {
     const db = await freshDb();
     const { actions } = await import("../actions-ported");
