@@ -15,7 +15,7 @@
 #      this file — never commit a secret). Copy TURSO_DATABASE_URL and
 #      TURSO_AUTH_TOKEN from the Turso dashboard (database `doorlist`,
 #      org heisrav3n) or from the Netlify site settings; BREVO_API_KEY is
-#      the Brevo v3 API key named `doorlist` (created Nov 24, 2026 — the
+#      the Brevo v3 API key named `doorlist-render` (created Nov 24, 2026 — the
 #      value was only shown once, so if it cannot be retrieved from
 #      Netlify, create a new v3 key in Brevo and use that); EMAIL_FROM is
 #      officialdoorlist@gmail.com; EMAIL_IMAGE_BASE_URL must be the
