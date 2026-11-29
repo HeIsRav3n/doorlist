@@ -1,3 +1,48 @@
+## Holder name: door said "Welcome in, 1" 2026-11-29 (web port only)
+
+Live check-in, 2026-11-29 ~07:57 CST: the user re-scanned the real
+on-chain ticket DL3RYP1WZT after the organiser fix and it worked —
+Valid, proof of attendance collectible minted, demo checkedIn 0 to 1
+— but the welcome line read "Welcome in, 1" instead of RAV3N. The
+ticket's stored holderName was literally "1", the buyer's account id.
+
+Root cause, proven from the code: buyTicket stored the
+client-supplied holder name verbatim, and a "1" reached the server
+that way. checkIn returned the stored name, so the door printed it.
+
+Fix, server only, no client change, no event data change, no template
+change:
+- buyTicket: when the buyer is signed in (buyerAccountId present),
+  the ticket is named after the session profile's displayName; the
+  client-supplied value is ignored. Guest buys keep the typed name
+  exactly as before. Covers on-chain, wallet-transfer, and
+  app-record buys — all go through buyTicket.
+- checkIn: the name shown at the door is resolved from the ticket
+  buyer's profile displayName when the ticket has a buyerAccountId
+  whose profile exists, falling back to the stored holderName
+  otherwise. A ticket already issued with a wrong stored name still
+  greets its holder by name.
+- Migration 0018 (drizzle/0018_backfill_ticket_holder_names.sql):
+  backfills existing tickets whose holderName is all digits from
+  the display name of their buyer account's profile. Only those
+  rows are touched; normal names, guest tickets, and numeric names
+  with no matching profile are left alone. Verified first on a
+  throwaway DB copy in /tmp (DL3RYP1WZT "1" became RAV3N; "Alex",
+  "Guest", and an orphan "7" were untouched).
+- Idempotency replay behaviour unchanged: a replay returns the
+  stored ticket.
+
+Tests: 190/190 (186 + 4 new server tests: signed-in buy stores the
+profile name, guest buy keeps the typed name, checkIn greets by the
+profile name despite a stored "1", migration 0018 backfills and
+leaves normal names alone). Typecheck and build clean.
+
+Live Turso migration: confirmed only indirectly — the Render build
+runs migrate before build, so a successful deploy with health ok
+means 0018 applied. The live ticket row cannot be read without a
+session, so the user should check Tickets, or re-scan DL3RYP1WZT:
+a second scan now says already_used with the right name.
+
 ## Door scan: organiser list hid the demo event 2026-11-29 (web port only)
 
 Failed scan, 2026-11-29: the user scanned the real on-chain ticket

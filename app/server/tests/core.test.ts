@@ -865,6 +865,111 @@ describe("security audit 2026-11-25", () => {
     expect(right.collectibleMinted).toBe(true);
   });
 
+  test("signed-in buy stores the member's name, not the client-supplied holder name", async () => {
+    // Regression, 2026-11-29: the live door scan greeted the holder
+    // as "Welcome in, 1" because buyTicket stored the client-supplied
+    // holder name verbatim and a "1" reached it. A signed-in buy is
+    // now named after the session profile, so this cannot happen again.
+    const db = await freshDb();
+    const { actions } = await import("../actions-ported");
+    const schema = await import("../schema");
+    const member = await signUpMember(db, "RAV3N", "rav3n-name@example.com");
+    const { ticketTypeId } = await seedEventWithType(db);
+    await actions.buyTicket.handler(db, { ticketTypeId, holderName: "1", buyerAccountId: member.id, txId: "", network: "" }, ctxFor(member.sessionToken));
+    const rows = await db.select().from(schema.tickets);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.holderName).toBe("RAV3N");
+  });
+
+  test("guest buy keeps the typed holder name", async () => {
+    const db = await freshDb();
+    const { actions } = await import("../actions-ported");
+    const schema = await import("../schema");
+    const { ticketTypeId } = await seedEventWithType(db);
+    await actions.buyTicket.handler(db, { ticketTypeId, holderName: "Guest Name", buyerAccountId: null, txId: "", network: "" }, baseCtx());
+    const rows = await db.select().from(schema.tickets);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.holderName).toBe("Guest Name");
+  });
+
+  test("door scan greets by the buyer's profile name even when the stored holder name is an account id", async () => {
+    // The live ticket DL3RYP1WZT already stores "1"; checkIn resolves
+    // the greeting from the buyer account's profile, so the door says
+    // the member's name without waiting for the migration.
+    const db = await freshDb();
+    const { actions } = await import("../actions-ported");
+    const schema = await import("../schema");
+    const member = await signUpMember(db, "RAV3N", "rav3n-door@example.com");
+    const { eventId } = await seedEventWithType(db);
+    await db.insert(schema.tickets).values({
+      eventId,
+      ticketTypeId: 1,
+      code: "DL3RYP1WZT",
+      holderName: "1",
+      source: "buy",
+      priceLockedTari: 10,
+      status: "valid",
+      buyerAccountId: member.id,
+    });
+    const res = await actions.checkIn.handler(db, { eventId, ticketCode: "DL3RYP1WZT", offline: false }, ctxFor(member.sessionToken));
+    expect(res.result).toBe("valid");
+    expect(res.holderName).toBe("RAV3N");
+    expect(res.collectibleMinted).toBe(true);
+  });
+
+  test("migration 0018 backfills numeric holder names and leaves normal names alone", async () => {
+    const { createClient } = await import("@libsql/client");
+    const { drizzle } = await import("drizzle-orm/libsql");
+    const { readdir, readFile } = await import("node:fs/promises");
+    const path = await import("node:path");
+    const { fileURLToPath } = await import("node:url");
+    const schema = await import("../schema");
+    const client = createClient({ url: "file::memory:" });
+    const db = drizzle(client, { schema });
+    const dir = path.join(
+      path.dirname(fileURLToPath(import.meta.url)),
+      "..",
+      "..",
+      "drizzle",
+    );
+    const files = (await readdir(dir)).filter((f) => f.endsWith(".sql")).sort();
+    const runFile = async (file: string) => {
+      const sql = await readFile(path.join(dir, file), "utf8");
+      const statements = sql.includes("--> statement-breakpoint")
+        ? sql.split("--> statement-breakpoint").map((s) => s.trim()).filter(Boolean)
+        : [sql.trim()];
+      for (const stmt of statements) await client.execute(stmt);
+    };
+    // Apply everything before 0018, seed rows the way live data looks,
+    // then run 0018 itself.
+    for (const f of files.filter((f) => f < "0018_backfill_ticket_holder_names.sql")) {
+      await runFile(f);
+    }
+    const member = await signUpMember(db, "RAV3N", "rav3n-mig@example.com");
+    const { eventId } = await seedEventWithType(db);
+    for (const [code, holderName, buyerAccountId] of [
+      ["DLMIG1", "1", member.id],
+      ["DLMIG2", "Alex", member.id],
+      ["DLMIG3", "Guest", null],
+    ] as const) {
+      await db.insert(schema.tickets).values({
+        eventId,
+        ticketTypeId: 1,
+        code,
+        holderName,
+        source: "buy",
+        priceLockedTari: 10,
+        status: "valid",
+        buyerAccountId,
+      });
+    }
+    await runFile("0018_backfill_ticket_holder_names.sql");
+    const rows = await db.select().from(schema.tickets);
+    expect(rows.find((t) => t.code === "DLMIG1")?.holderName).toBe("RAV3N");
+    expect(rows.find((t) => t.code === "DLMIG2")?.holderName).toBe("Alex");
+    expect(rows.find((t) => t.code === "DLMIG3")?.holderName).toBe("Guest");
+  });
+
   test("wallet discount only applies to the session holder of that account", async () => {
     const db = await freshDb();
     const { actions } = await import("../actions-ported");
