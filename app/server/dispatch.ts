@@ -17,6 +17,7 @@ import {
 } from "./actions-ported";
 import { getDb } from "./db";
 import { createBlobs } from "./blobs";
+import { toMemberError } from "./errors";
 import type { ActionContext } from "./context";
 
 export type DispatchResult =
@@ -65,11 +66,14 @@ export async function dispatchAction(body: unknown): Promise<DispatchResult> {
     }
     return { status: 200, payload: { ok: true, data } };
   } catch (e) {
+    // A database error reaches the member only as the generic line;
+    // toMemberError logs the real error server-side. Validation and
+    // plain-worded handler errors keep their own messages.
     return {
       status: 200,
       payload: {
         ok: false,
-        error: e instanceof Error ? e.message : "Action failed",
+        error: toMemberError(e),
       },
     };
   }
