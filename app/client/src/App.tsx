@@ -46,6 +46,12 @@ import {
 } from "./tari-instructions";
 import { classifyDryRunError, withTimeout } from "./dry-run";
 import {
+  demoEpochWindow,
+  freshDemoEpochWindow,
+  readDemoEventEpoch,
+  recordDemoEventEpoch,
+} from "./demo-event";
+import {
   BuyGuard,
   buyAppTicket,
   buyOnChainOrFail,
@@ -5353,27 +5359,9 @@ const DOORLIST_PUBLISH_FEE = "3,085,988 uT (3.086 TARI)";
 const DOORLIST_PUBLISH_EPOCH = 13380;
 const DOORLIST_TEMPLATE_INDEXER_URL =
   "https://ootle-indexer-a.tari.com/templates/f591690c285518baa387e7a92a0a606aeda279b932fa95fdf8cc4f6500fe2dee";
-/* The demo event window, worked out from the live Esmeralda epoch
-   at create time: the sale ends 110 steps after the sale starts,
-   refunds close 120 steps after, and the event itself starts 126
-   steps after. Nothing here is hard coded to one epoch: a create
-   run at any live epoch gets a window in the future. */
-function demoEpochWindow(saleStart: number): {
-  saleEnd: number;
-  refundDeadline: number;
-  event: number;
-} {
-  return {
-    saleEnd: saleStart + 110,
-    refundDeadline: saleStart + 120,
-    event: saleStart + 126,
-  };
-}
-/* The demo event already created on chain starts at epoch 13506.
-   That one number is the created event's own start, kept only so
-   door mode can say whether it has started yet. It is not a window
-   for a new create. */
-const DEMO_CREATED_EVENT_EPOCH = 13506;
+/* The demo event windows live in ./demo-event: the long window
+   for a first create, and the short window for a fresh create
+   after the first event's sale has ended. */
 
 async function payWithSapientWallet(
   amountTari: number,
@@ -5666,6 +5654,7 @@ function TariTab() {
   const [createMsg, setCreateMsg] = useState("");
   const [showContinueWithoutDryRun, setShowContinueWithoutDryRun] =
     useState(false);
+  const [showContinueFresh, setShowContinueFresh] = useState(false);
   const [createdComponent, setCreatedComponent] = useState("");
   const [createdTx, setCreatedTx] = useState("");
   const [copiedAddr, setCopiedAddr] = useState("");
@@ -5777,9 +5766,14 @@ function TariTab() {
      transaction's own result and from the indexer lookup, and only an
      address actually found there is saved. Any failure shows the
      wallet or chain reason in plain words and saves nothing. */
-  const createDemoEvent = async (skipDryRun = false) => {
+  /* fresh = true puts a fresh demo event on Tari with the short
+     window (sale ends 12 steps out), for when the first event's
+     sale has already ended and no more tickets can be bought from
+     it. The long window stays for a first create. */
+  const createDemoEvent = async (skipDryRun = false, fresh = false) => {
     setCreateMsg("");
     setShowContinueWithoutDryRun(false);
+    setShowContinueFresh(false);
     setCreateBusy(true);
     try {
       const cfg = savedConfig;
@@ -5799,7 +5793,9 @@ function TariTab() {
         );
         return;
       }
-      const window = demoEpochWindow(saleStart);
+      const window = fresh
+        ? freshDemoEpochWindow(saleStart)
+        : demoEpochWindow(saleStart);
       const account = await getConnectedAccountComponent();
       // Built by ./tari-instructions in the wallet's own shape:
       // CallFunction { address (bare hex), function, args }, every
@@ -5885,7 +5881,11 @@ function TariTab() {
             setCreateMsg(
               "The wallet could not reach Tari's record, so the check could not run in advance. The server's own checks passed, and nothing has been sent. You can continue anyway. Sapient still asks you to approve the real transaction first, and the chain will reject it if it is invalid.",
             );
-            setShowContinueWithoutDryRun(true);
+            if (fresh) {
+              setShowContinueFresh(true);
+            } else {
+              setShowContinueWithoutDryRun(true);
+            }
             return;
           }
           setCreateMsg(
@@ -5943,8 +5943,15 @@ function TariTab() {
       });
       setCreatedComponent(found);
       setCreatedTx(txId);
+      // The new component overwrites the saved one, so the buy box
+      // buys against this event from now on. The old component stays
+      // on chain, just no longer referenced. Door mode reads this
+      // start epoch so it does not claim the old event has started.
+      recordDemoEventEpoch(window.event);
       setCreateMsg(
-        "The demo event is on Tari now, and its address is saved.",
+        fresh
+          ? "A fresh demo event is on Tari now, and its address is saved. Tickets can be bought on Tari from it."
+          : "The demo event is on Tari now, and its address is saved.",
       );
       queryClient.invalidateQueries({ queryKey: ["tari-config"] });
     } catch (e) {
@@ -6057,6 +6064,44 @@ function TariTab() {
             <p className="mt-2 text-sm text-[var(--dim)]">
               This puts the demo event on Tari. You approve it in your
               wallet first, and your wallet shows the fee before you approve.
+            </p>
+          </>
+        )}
+        {walletConnected && componentAddress && (
+          <>
+            <button
+              type="button"
+              aria-label="Put a fresh demo event on Tari"
+              disabled={createBusy}
+              onClick={() => void createDemoEvent(false, true)}
+              className="dl-press mt-3 rounded-full px-4 py-2 text-sm font-bold"
+              style={{ background: "var(--accent)", color: "#fff" }}
+            >
+              {createBusy ? "Putting it on Tari…" : "Put a fresh demo event on Tari"}
+            </button>
+            <p className="mt-2 text-sm text-[var(--dim)]">
+              The first demo event&apos;s sale has ended, so no more tickets
+              can be bought on Tari from it. This puts a fresh one on Tari
+              with a sale that is open now.
+            </p>
+          </>
+        )}
+        {showContinueFresh && walletConnected && componentAddress && (
+          <>
+            <button
+              type="button"
+              aria-label="Continue without the advance check"
+              disabled={createBusy}
+              onClick={() => void createDemoEvent(true, true)}
+              className="dl-press mt-3 rounded-full px-4 py-2 text-sm font-bold"
+              style={{ background: "var(--accent)", color: "#fff" }}
+            >
+              Continue anyway — Sapient still asks me to approve
+            </button>
+            <p className="mt-2 text-sm text-[var(--dim)]">
+              Tari&apos;s record could not be reached just now, so this skips
+              that check. Your wallet still asks you to approve before
+              anything is sent.
             </p>
           </>
         )}
@@ -6490,7 +6535,7 @@ function OrganiserEvent({ ev }: { ev: EventT }) {
           check in in the app.
         </p>
         <p className="mt-2 text-xs text-[var(--dim)]">
-          {esmeraldaEpoch !== null && esmeraldaEpoch < DEMO_CREATED_EVENT_EPOCH
+          {esmeraldaEpoch !== null && esmeraldaEpoch < readDemoEventEpoch()
             ? "The event has not started on Tari yet."
             : "Not available yet. The scan above is the door check in."}
         </p>
