@@ -1294,6 +1294,25 @@ async function verifyOnChainPayment(
   }
 }
 
+// Holder name 2026-11-29: tickets bought before the buyTicket fix
+// can carry a wrong stored holder name (the live ticket DL3RYP1WZT
+// stored "1", its buyer's account id). The door greets the member
+// by the display name on their buyer account's profile when one
+// exists, and falls back to the stored name otherwise — so a
+// ticket already issued wrong still greets its holder by name.
+async function buyerDisplayName(
+  db: Db,
+  ticket: { holderName: string; buyerAccountId: number | null },
+): Promise<string> {
+  if (ticket.buyerAccountId === null) return ticket.holderName;
+  const rows = await db
+    .select()
+    .from(schema.profiles)
+    .where(eq(schema.profiles.accountId, ticket.buyerAccountId));
+  const name = rows[0]?.displayName.trim() ?? "";
+  return name !== "" ? name : ticket.holderName;
+}
+
 export const actions = {
   getProfile: {
     description: "Returns the user's Doorlist profile and avatar settings.",
@@ -1635,11 +1654,20 @@ export const actions = {
       // stay possible, at full price.
       let walletDiscount = false;
       let buyerAccountId: number | null = null;
+      // Holder name 2026-11-29: the server used to store the
+      // client-supplied holder name verbatim, and a "1" reached it —
+      // the live door scan then greeted the holder as "Welcome in, 1".
+      // A signed-in buy is named after the signed-in member, so the
+      // client cannot smuggle an account id or any other value in as
+      // the holder name. Guest buys keep the typed name as before.
+      let holderName = args.holderName;
       if (args.buyerAccountId !== null) {
         const profile = await requireSessionProfile(db, ctx);
         if (profile.accountId !== args.buyerAccountId) {
           throw new Error("That wallet discount belongs to another member. Sign in as that member first.");
         }
+        const sessionName = profile.displayName.trim();
+        if (sessionName !== "") holderName = sessionName;
         const accs = await db
           .select()
           .from(schema.accounts)
@@ -1764,7 +1792,7 @@ export const actions = {
               eventId: ev.id,
               ticketTypeId: type.id,
               code: ticketCode,
-              holderName: args.holderName,
+              holderName,
               source: "buy",
               priceLockedTari: priceCharged,
               discountTari: discount,
@@ -2333,10 +2361,11 @@ export const actions = {
       if (!t || t.status === "refunded") {
         return { result: "invalid", holderName: "", collectibleMinted: false };
       }
+      const doorName = await buyerDisplayName(db, t);
       if (t.status === "checked_in") {
         return {
           result: "already_used",
-          holderName: t.holderName,
+          holderName: doorName,
           collectibleMinted: false,
         };
       }
@@ -2385,14 +2414,14 @@ export const actions = {
       if (!outcome.checkedIn) {
         return {
           result: "already_used",
-          holderName: t.holderName,
+          holderName: doorName,
           collectibleMinted: false,
         };
       }
       ctx.invalidateQueries();
       return {
         result: "valid",
-        holderName: t.holderName,
+        holderName: doorName,
         collectibleMinted: outcome.minted,
       };
     },
