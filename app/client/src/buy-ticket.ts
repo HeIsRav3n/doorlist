@@ -77,15 +77,24 @@ export type IssueTicket = (pay: { txId: string; network: string }) => void;
 
 /** Pays on Tari first, then issues the ticket with the wallet's
     transaction id. A failed payment throws and no ticket is ever
-    issued: an on-chain failure never becomes a silent app ticket. */
+    issued: an on-chain failure never becomes a silent app ticket.
+    A cancelled or timed out payment never issues either: the
+    wallet call throws on timeout, and when the caller cancelled
+    while waiting, the check below stops the issue even if the
+    wallet answers afterwards. */
 export async function buyOnChainOrFail(args: {
   /** Full face price in TARI — never the discounted wallet price. */
   amount: number;
   componentAddress: string;
   payOnChain: (amount: number, componentAddress: string) => Promise<string>;
   issueTicket: IssueTicket;
+  /** True when the member cancelled while the wallet was working. */
+  cancelled?: () => boolean;
 }): Promise<string> {
   const txId = await args.payOnChain(args.amount, args.componentAddress);
+  if (args.cancelled?.()) {
+    throw new Error("Payment cancelled. Nothing was bought.");
+  }
   args.issueTicket({ txId, network: "esmeralda" });
   return txId;
 }

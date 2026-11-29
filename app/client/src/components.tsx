@@ -364,7 +364,10 @@ export function SoonCorner({ aboveNav = false }: { aboveNav?: boolean }) {
   };
 
   // Where the blue gem sits in the portrait, as a tap target over it.
-  const gemSpot = { left: "38%", top: "59%", width: "24%", height: "12%" };
+  // The target is wider and taller than the visible gem, with the
+  // same centre, so it is about 42 by 35px at the 118px phone size
+  // instead of about 28 by 21px. The visible gem does not move.
+  const gemSpot = { left: "32%", top: "55%", width: "36%", height: "20%" };
   const aspect = "1157 / 1710";
 
   return (

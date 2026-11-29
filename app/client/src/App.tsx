@@ -290,7 +290,7 @@ export function App() {
               onClick={() => setTab(key)}
               className="dl-press relative flex min-w-0 flex-col items-center gap-0.5 px-0.5 py-2"
               style={{
-                color: tab === key ? "var(--accent)" : "var(--dim)",
+                color: tab === key ? "var(--accent-text)" : "var(--dim)",
               }}
             >
               <span
@@ -1910,7 +1910,7 @@ function IndexerStatusStrip() {
                     <>
                       {" · "}
                       <span className="whitespace-nowrap">
-                        epoch {n.currentEpoch}
+                        step {n.currentEpoch}
                       </span>
                     </>
                   )}
@@ -2277,7 +2277,7 @@ function ReferenceEvents({
             </span>
             <span className="mt-3 flex items-center justify-between gap-3 text-sm font-semibold">
               <span>Tickets from the organiser</span>
-              <span style={{ color: "var(--accent)" }}>
+              <span style={{ color: "var(--accent-text)" }}>
                 Official site <span aria-hidden="true">↗</span>
               </span>
             </span>
@@ -2346,7 +2346,7 @@ function LiveFeed() {
             </details>
           </>
         )}
-        {feedQ.isError && <p className="mt-3 text-sm font-medium text-[var(--accent)]">Tari&apos;s record did not come back. Tap Refresh to try again.</p>}
+        {feedQ.isError && <p className="mt-3 text-sm font-medium text-[var(--accent-text)]">Tari&apos;s record did not come back. Tap Refresh to try again.</p>}
       </div>
     </section>
   );
@@ -2619,6 +2619,10 @@ function TicketTypeCard({
   const [buyError, setBuyError] = useState("");
   const [claimError, setClaimError] = useState("");
   const [payBusy, setPayBusy] = useState(false);
+  // Cancelling a payment stops the UI waiting, and the flag below
+  // stops the ticket being issued if the wallet answers afterwards:
+  // buyOnChainOrFail checks it before issuing, and the wallet
+  // transfer path checks it before calling buy.mutate.
   const [boughtTx, setBoughtTx] = useState("");
   const [boughtSaved, setBoughtSaved] = useState(0);
   // Stop-and-ask state: when the event is on Tari but no wallet is
@@ -2627,6 +2631,7 @@ function TicketTypeCard({
   const [buyChoice, setBuyChoice] = useState(false);
   const [linkingWallet, setLinkingWallet] = useState(false);
   const buyGuardRef = useRef(new BuyGuard());
+  const payCancelRef = useRef(false);
   const queryClient = useQueryClient();
   const left = type.quantity - type.sold;
 
@@ -2679,6 +2684,11 @@ function TicketTypeCard({
       setBuyError("");
     },
     onError: (e) => setBuyError(e.message),
+    // The guard is released when the buy settles, not when the
+    // mutate call returns, so a second tap cannot slip in while
+    // the server is still working. handleBuy also releases it in
+    // its finally; releasing twice is harmless.
+    onSettled: () => buyGuardRef.current.finish(),
   });
 
   const handleBuy = async () => {
@@ -2693,6 +2703,7 @@ function TicketTypeCard({
     // One buy at a time: a second fast tap is refused before anything
     // starts, so a double tap can never issue two tickets.
     if (!buyGuardRef.current.tryStart()) return;
+    payCancelRef.current = false;
     setBuyError("");
     try {
       if (buyPath === "app-record-choice") {
@@ -2714,6 +2725,7 @@ function TicketTypeCard({
             payOnChain: (amount) =>
               payOnChainBuyTicket(amount, componentAddress),
             issueTicket: (pay) => buy.mutate(pay),
+            cancelled: () => payCancelRef.current,
           });
         } catch (e) {
           setBuyError(walletErrorText(e, "pay"));
@@ -2734,6 +2746,10 @@ function TicketTypeCard({
       setPayBusy(true);
       try {
         const txId = await payWithSapientWallet(chargePrice, paymentAddress);
+        if (payCancelRef.current) {
+          setBuyError("Payment cancelled. Nothing was bought.");
+          return;
+        }
         buy.mutate({
           txId,
           network:
@@ -2758,10 +2774,15 @@ function TicketTypeCard({
       return;
     }
     if (!buyGuardRef.current.tryStart()) return;
+    payCancelRef.current = false;
     setBuyError("");
     setLinkingWallet(true);
     try {
-      const w = await connectSapientWallet();
+      const w = await withTimeout(
+        connectSapientWallet(),
+        120000,
+        "The wallet did not answer in 2 minutes, so nothing was bought. Try again in a moment.",
+      );
       await api.connectWallet({
         accountId: profile.accountId,
         walletAddress: w.walletAddress,
@@ -2777,6 +2798,7 @@ function TicketTypeCard({
           payOnChain: (amount) =>
             payOnChainBuyTicket(amount, componentAddress),
           issueTicket: (pay) => buy.mutate(pay),
+          cancelled: () => payCancelRef.current,
         });
       } finally {
         setPayBusy(false);
@@ -2834,7 +2856,7 @@ function TicketTypeCard({
                 {type.priceTari === 0 ? "Free" : fmtTari(type.priceTari)}
               </p>
               {type.priceTari > 0 && !onChainBuy && (
-                <p className="text-xs font-semibold" style={{ color: "var(--lime)" }}>
+                <p className="text-xs font-semibold" style={{ color: "var(--lime-text)" }}>
                   {fmtTari(walletPrice)} with a Tari wallet · 25% off
                 </p>
               )}
@@ -2903,6 +2925,11 @@ function TicketTypeCard({
                   type="button"
                   disabled={buy.isPending || payBusy}
                   onClick={() => {
+                    // Same single flight guard as Buy ticket: the
+                    // disabled flag only flips after a re-render, so
+                    // a fast double tap could otherwise issue two
+                    // app tickets. The guard releases on settle.
+                    if (!buyGuardRef.current.tryStart()) return;
                     setBuyChoice(false);
                     buyAppTicket({
                       confirmed: true,
@@ -2932,6 +2959,22 @@ function TicketTypeCard({
               on your ticket.
             </p>
           )}
+          {payBusy && (
+            <div>
+              <button
+                type="button"
+                aria-label="Cancel this payment"
+                onClick={() => {
+                  payCancelRef.current = true;
+                  setPayBusy(false);
+                  setBuyError("Payment cancelled. Nothing was bought.");
+                }}
+                className="dl-press rounded-full border border-[var(--border)] px-4 py-2 text-sm font-bold"
+              >
+                Cancel payment
+              </button>
+            </div>
+          )}
           {buyPath === "app-record-choice" && !buyChoice && (
             <p className="text-xs text-[var(--dim)]">
               This event is on Tari. Connect your wallet to buy a real
@@ -2953,7 +2996,7 @@ function TicketTypeCard({
               and no wallet payment is taken.
             </p>
           )}
-          {!walletEligible && type.priceTari > 0 && (
+          {!walletEligible && !onChainBuy && type.priceTari > 0 && (
             <p className="text-xs text-[var(--dim)]">
               Paying with a Tari wallet instead? This ticket would cost{" "}
               {fmtTari(walletPrice)}, saving you{" "}
@@ -2969,7 +3012,7 @@ function TicketTypeCard({
               </button>
             </p>
           )}
-          {buyError && <p className="text-sm font-medium text-[var(--accent)]">{buyError}</p>}
+          {buyError && <p className="text-sm font-medium text-[var(--accent-text)]">{buyError}</p>}
           {boughtCode && (
             <p className="rounded-2xl bg-[var(--surface-2)] px-3 py-2 text-sm">
               Ticket issued. Door code <strong>{boughtCode}</strong>. Find
@@ -3030,7 +3073,7 @@ function TicketTypeCard({
                 {claim.isPending ? "Minting…" : "Claim ticket"}
               </button>
             </div>
-            {claimError && <p className="mt-1 text-sm font-medium text-[var(--accent)]">{claimError}</p>}
+            {claimError && <p className="mt-1 text-sm font-medium text-[var(--accent-text)]">{claimError}</p>}
             {claimedCode && (
               <p className="mt-2 rounded-2xl bg-[var(--surface-2)] px-3 py-2 text-sm">
                 Claimed. Your door code is <strong>{claimedCode}</strong>.
@@ -3216,7 +3259,7 @@ function SplitSection({
             >
               {createSplit.isPending ? "Creating…" : "Start split buy"}
             </button>
-            {splitError && <p className="text-sm font-medium text-[var(--accent)]">{splitError}</p>}
+            {splitError && <p className="text-sm font-medium text-[var(--accent-text)]">{splitError}</p>}
           </div>
         )}
 
@@ -3240,7 +3283,7 @@ function SplitSection({
                 </p>
               )}
               {s.status === "expired" && (
-                <p className="mt-1 text-xs font-semibold text-[var(--accent)]">
+                <p className="mt-1 text-xs font-semibold text-[var(--accent-text)]">
                   This split ran out of time and closed. No ticket was made.
                 </p>
               )}
@@ -3254,7 +3297,7 @@ function SplitSection({
                       {sh.payerName} · {fmtTari(sh.amountTari)}
                     </span>
                     {sh.paid ? (
-                      <span className="font-semibold" style={{ color: "var(--lime)" }}>
+                      <span className="font-semibold" style={{ color: "var(--lime-text)" }}>
                         Paid
                       </span>
                     ) : s.status === "expired" ? (
@@ -3353,7 +3396,7 @@ function ChatBox({
             <p className="text-xs font-bold">
               {m.author}
               {m.authorKind === "organiser" && (
-                <span style={{ color: "var(--accent)" }}> · organiser</span>
+                <span style={{ color: "var(--accent-text)" }}> · organiser</span>
               )}
               {m.kind === "announcement" && " · announcement"}
               {m.kind === "ticket" && " · shared a ticket"}
@@ -3434,7 +3477,7 @@ function ChatBox({
           Share location
         </button>
       </div>
-      {postError && <p className="mt-2 text-sm font-medium text-[var(--accent)]">{postError}</p>}
+      {postError && <p className="mt-2 text-sm font-medium text-[var(--accent-text)]">{postError}</p>}
     </div>
   );
 }
@@ -3580,10 +3623,10 @@ function NftsView({
       <div className="mt-4 dl-zoom rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-4">
         <p className="text-sm font-bold">Where these live today</p>
         <p className="mt-1 text-sm leading-relaxed text-[var(--dim)]">
-          The Doorlist template is published on Esmeralda, but tickets
-          only become on-chain NFTs once an on-chain event component is
-          created and a ticket is bought through it. Until then, every
-          ticket NFT and collectible below is a Doorlist app record.
+          Doorlist is live on Tari, but a ticket only becomes a real
+          ticket on Tari once the event is put on Tari and the ticket
+          is bought through it. Until then, every ticket and
+          collectible below is a Doorlist app record.
           Nothing below was granted for free: tickets come from buying,
           claiming or splitting, and proof of attendance comes only
           from a valid scan at a real door.
@@ -3840,7 +3883,7 @@ function DeFiTicketsView({
                 <span className="text-[var(--dim)]"> (≈ {t.fiatLocked})</span>
               )}
               {t.discountTari > 0 && (
-                <span style={{ color: "var(--lime)" }}>
+                <span style={{ color: "var(--lime-text)" }}>
                   {" "}
                   · wallet price, saved {fmtTari(t.discountTari)}
                 </span>
@@ -4129,7 +4172,7 @@ function PlayView() {
                 {q.progress} of {q.target}
               </p>
               {q.claimed ? (
-                <span className="text-sm font-bold" style={{ color: "var(--lime)" }}>
+                <span className="text-sm font-bold" style={{ color: "var(--lime-text)" }}>
                   Frame on
                 </span>
               ) : q.done ? (
@@ -4860,7 +4903,7 @@ function FriendsTab({
           Add people by the name and handle they use on Doorlist. Either
           side can remove the other at any time.
         </p>
-        {friendError && <p className="mt-1 text-sm font-medium text-[var(--accent)]">{friendError}</p>}
+        {friendError && <p className="mt-1 text-sm font-medium text-[var(--accent-text)]">{friendError}</p>}
       </div>
 
       {requests.length > 0 && (
@@ -5206,7 +5249,11 @@ async function connectSapientWallet(): Promise<WalletConn> {
       "No Tari wallet found in this browser. Install Sapient or open Doorlist inside Tari Universe, then try again.",
     );
   }
-  const acc = (await p.request({ method: "tari_requestAccounts" })) as string[];
+  const acc = (await withTimeout(
+    p.request({ method: "tari_requestAccounts" }),
+    120000,
+    "The wallet did not answer in 2 minutes, so nothing was connected. Try again in a moment.",
+  )) as string[];
   if (!Array.isArray(acc) || acc.length === 0) {
     throw new Error(
       "The wallet did not share an account. Approve the connection in Sapient and try again.",
@@ -5214,9 +5261,11 @@ async function connectSapientWallet(): Promise<WalletConn> {
   }
   let addr = "";
   try {
-    const a = (await p.request({
-      method: "tari_getWalletAddress",
-    })) as string;
+    const a = (await withTimeout(
+      p.request({ method: "tari_getWalletAddress" }),
+      30000,
+      "The wallet did not answer in time, so nothing was connected. Try again in a moment.",
+    )) as string;
     if (typeof a === "string") addr = a;
   } catch {
     // Fall through to the shared account below: some transports
@@ -5233,7 +5282,11 @@ async function connectSapientWallet(): Promise<WalletConn> {
   }
   let network = "mainnet";
   try {
-    const nw = (await p.request({ method: "tari_getNetwork" })) as string;
+    const nw = (await withTimeout(
+      p.request({ method: "tari_getNetwork" }),
+      30000,
+      "The wallet did not answer in time.",
+    )) as string;
     if (typeof nw === "string" && nw) network = nw;
   } catch {
     // Best effort only, see the note above: the connection the
@@ -5279,12 +5332,27 @@ const DOORLIST_PUBLISH_FEE = "3,085,988 uT (3.086 TARI)";
 const DOORLIST_PUBLISH_EPOCH = 13380;
 const DOORLIST_TEMPLATE_INDEXER_URL =
   "https://ootle-indexer-a.tari.com/templates/f591690c285518baa387e7a92a0a606aeda279b932fa95fdf8cc4f6500fe2dee";
-/* The on-chain demo event window, fixed in the template call: the
-   sale ends at 13490, refunds close at 13500 and the event itself
-   starts at epoch 13506. */
-const DEMO_SALE_END_EPOCH = 13490;
-const DEMO_EVENT_EPOCH = 13506;
-const DEMO_REFUND_DEADLINE_EPOCH = 13500;
+/* The demo event window, worked out from the live Esmeralda epoch
+   at create time: the sale ends 110 steps after the sale starts,
+   refunds close 120 steps after, and the event itself starts 126
+   steps after. Nothing here is hard coded to one epoch: a create
+   run at any live epoch gets a window in the future. */
+function demoEpochWindow(saleStart: number): {
+  saleEnd: number;
+  refundDeadline: number;
+  event: number;
+} {
+  return {
+    saleEnd: saleStart + 110,
+    refundDeadline: saleStart + 120,
+    event: saleStart + 126,
+  };
+}
+/* The demo event already created on chain starts at epoch 13506.
+   That one number is the created event's own start, kept only so
+   door mode can say whether it has started yet. It is not a window
+   for a new create. */
+const DEMO_CREATED_EVENT_EPOCH = 13506;
 
 async function payWithSapientWallet(
   amountTari: number,
@@ -5296,38 +5364,82 @@ async function payWithSapientWallet(
       "No Tari wallet found in this browser. Install Sapient or open Doorlist inside Tari Universe, then try again.",
     );
   }
-  const balances = (await p.request({
-    method: "tari_getBalances",
-  })) as TariBalance[];
+  const balances = (await withTimeout(
+    p.request({ method: "tari_getBalances" }),
+    30000,
+    "The wallet did not answer in time, so nothing was sent. Try again in a moment.",
+  )) as TariBalance[];
   const list = Array.isArray(balances) ? balances : [];
-  const xtm =
-    list.find(
-      (b) =>
-        (b.symbol === "XTM" || b.symbol === "XTR") && b.kind === "Fungible",
-    ) ?? list.find((b) => b.kind === "Fungible");
+  // Only a real TARI balance can pay: a fallback to any fungible
+  // resource would send the wrong thing, so there is no fallback
+  // past the TARI symbols here.
+  const xtm = list.find(
+    (b) =>
+      (b.symbol === "XTM" || b.symbol === "XTR") && b.kind === "Fungible",
+  );
   if (!xtm) {
     throw new Error("No TARI balance found in the connected wallet.");
   }
   const divisibility =
     typeof xtm.divisibility === "number" ? xtm.divisibility : 6;
   const rawAmount = String(Math.round(amountTari * 10 ** divisibility));
-  const created = (await p.request({
-    method: "tari_createTransactionRequest",
-    params: {
-      kind: "sendPrivately",
-      resourceAddress: xtm.resourceAddress,
-      recipientWalletAddress,
-      amount: rawAmount,
-      maxFee: "100000",
-    },
-  })) as { requestId?: string };
+  const created = (await withTimeout(
+    p.request({
+      method: "tari_createTransactionRequest",
+      params: {
+        kind: "sendPrivately",
+        resourceAddress: xtm.resourceAddress,
+        recipientWalletAddress,
+        amount: rawAmount,
+        maxFee: "100000",
+      },
+    }),
+    60000,
+    "The wallet did not answer in time, so nothing was sent. Try again in a moment.",
+  )) as { requestId?: string };
   const requestId = created?.requestId;
   if (!requestId) {
     throw new Error("The wallet did not create a payment request.");
   }
+  const { status, note } = await pollTransactionRequest(p, requestId);
+  if (status !== "approved") {
+    throw new Error(
+      note || `The payment was not approved. Wallet status: ${status}.`,
+    );
+  }
+  const submitted = (await withTimeout(
+    p.request({
+      method: "tari_submitTransactionRequest",
+      params: { requestId },
+    }),
+    60000,
+    "The wallet did not answer in time, so nothing was sent. Try again in a moment.",
+  )) as { transactionId?: string };
+  if (!submitted?.transactionId) {
+    throw new Error("The payment completed but returned no transaction id.");
+  }
+  return submitted.transactionId;
+}
+
+/** Polls one transaction request until it leaves pending, for at
+    most timeoutMs. A wallet that never answers throws a plain
+    timeout error, so the UI can never stick on "Waiting for
+    wallet" and a timed out poll never reaches the submit step:
+    no transaction id comes back, so no ticket is ever issued. */
+async function pollTransactionRequest(
+  p: TariWindow,
+  requestId: string,
+  timeoutMs = 120000,
+): Promise<{ status: string; note: string }> {
+  const started = Date.now();
   let status = "pending";
   let note = "";
-  for (let i = 0; i < 90 && status === "pending"; i++) {
+  while (status === "pending") {
+    if (Date.now() - started > timeoutMs) {
+      throw new Error(
+        "The wallet did not answer in time, so nothing was sent. Try again in a moment.",
+      );
+    }
     await new Promise((r) => setTimeout(r, 2000));
     const s = (await p.request({
       method: "tari_getTransactionRequest",
@@ -5337,19 +5449,7 @@ async function payWithSapientWallet(
     if (s?.note) note = s.note;
     if (s?.error) note = s.error;
   }
-  if (status !== "approved") {
-    throw new Error(
-      note || `The payment was not approved. Wallet status: ${status}.`,
-    );
-  }
-  const submitted = (await p.request({
-    method: "tari_submitTransactionRequest",
-    params: { requestId },
-  })) as { transactionId?: string };
-  if (!submitted?.transactionId) {
-    throw new Error("The payment completed but returned no transaction id.");
-  }
-  return submitted.transactionId;
+  return { status, note };
 }
 
 /** Runs one transaction through the official request trio:
@@ -5363,35 +5463,32 @@ async function runTransactionRequest(
   p: TariWindow,
   params: Record<string, unknown>,
 ): Promise<Record<string, unknown>> {
-  const created = (await p.request({
-    method: "tari_createTransactionRequest",
-    params,
-  })) as { requestId?: string };
+  const created = (await withTimeout(
+    p.request({
+      method: "tari_createTransactionRequest",
+      params,
+    }),
+    60000,
+    "The wallet did not answer in time, so nothing was sent. Try again in a moment.",
+  )) as { requestId?: string };
   const requestId = created?.requestId;
   if (!requestId) {
     throw new Error("The wallet did not create a transaction request.");
   }
-  let status = "pending";
-  let note = "";
-  for (let i = 0; i < 90 && status === "pending"; i++) {
-    await new Promise((r) => setTimeout(r, 2000));
-    const s = (await p.request({
-      method: "tari_getTransactionRequest",
-      params: { requestId },
-    })) as { status?: string; note?: string; error?: string };
-    status = typeof s?.status === "string" ? s.status : status;
-    if (s?.note) note = s.note;
-    if (s?.error) note = s.error;
-  }
+  const { status, note } = await pollTransactionRequest(p, requestId);
   if (status !== "approved") {
     throw new Error(
       note || `The transaction was not approved. Wallet status: ${status}.`,
     );
   }
-  const submitted = (await p.request({
-    method: "tari_submitTransactionRequest",
-    params: { requestId },
-  })) as Record<string, unknown>;
+  const submitted = (await withTimeout(
+    p.request({
+      method: "tari_submitTransactionRequest",
+      params: { requestId },
+    }),
+    60000,
+    "The wallet did not answer in time, so nothing was sent. Try again in a moment.",
+  )) as Record<string, unknown>;
   if (!submitted?.transactionId) {
     throw new Error("The transaction completed but returned no transaction id.");
   }
@@ -5409,11 +5506,17 @@ async function getConnectedAccountComponent(): Promise<string> {
       "No Tari wallet found in this browser. Install Sapient or open Doorlist inside Tari Universe, then try again.",
     );
   }
-  let acc = (await p.request({ method: "tari_getAccounts" })) as string[];
+  let acc = (await withTimeout(
+    p.request({ method: "tari_getAccounts" }),
+    60000,
+    "The wallet did not answer in time, so nothing was sent. Try again in a moment.",
+  )) as string[];
   if (!Array.isArray(acc) || acc.length === 0) {
-    acc = (await p.request({
-      method: "tari_requestAccounts",
-    })) as string[];
+    acc = (await withTimeout(
+      p.request({ method: "tari_requestAccounts" }),
+      120000,
+      "The wallet did not answer in 2 minutes, so nothing was sent. Try again in a moment.",
+    )) as string[];
   }
   const component = (Array.isArray(acc) ? acc : []).find(
     (a) => typeof a === "string" && a.startsWith("component_"),
@@ -5463,14 +5566,21 @@ async function payOnChainBuyTicket(
       "No Tari wallet found in this browser. Install Sapient or open Doorlist inside Tari Universe, then try again.",
     );
   }
-  const balances = (await p.request({
-    method: "tari_getBalances",
-  })) as TariBalance[];
+  const balances = (await withTimeout(
+    p.request({ method: "tari_getBalances" }),
+    30000,
+    "The wallet did not answer in time, so nothing was sent. Try again in a moment.",
+  )) as TariBalance[];
   const list = Array.isArray(balances) ? balances : [];
+  // Only a real TARI balance can pay for a ticket. A stealth TARI
+  // balance counts too: the wallet holds TARI privately as a
+  // stealth balance, so kind Stealth is a TARI balance here. An
+  // unrelated resource never does: the old fallback to the first
+  // balance in the list could have picked one, so it is gone. No
+  // TARI balance is a plain error, not a guess at another resource.
   const tari =
     list.find((b) => b.symbol === "XTM" || b.symbol === "XTR") ??
-    list.find((b) => b.kind === "Stealth") ??
-    list[0];
+    list.find((b) => b.kind === "Stealth");
   if (!tari) {
     throw new Error("No TARI balance found in the connected wallet.");
   }
@@ -5668,12 +5778,7 @@ function TariTab() {
         );
         return;
       }
-      if (saleStart > DEMO_SALE_END_EPOCH) {
-        setCreateMsg(
-          `Esmeralda is already at epoch ${saleStart}, past this demo event's sale end at epoch ${DEMO_SALE_END_EPOCH}, so the template would refuse it. The event was not created.`,
-        );
-        return;
-      }
+      const window = demoEpochWindow(saleStart);
       const account = await getConnectedAccountComponent();
       // Built by ./tari-instructions in the wallet's own shape:
       // CallFunction { address (bare hex), function, args }, every
@@ -5688,9 +5793,9 @@ function TariTab() {
           priceMicroTari: "10000000",
           capacity: 10,
           saleStartEpoch: saleStart,
-          saleEndEpoch: DEMO_SALE_END_EPOCH,
-          eventEpoch: DEMO_EVENT_EPOCH,
-          refundDeadlineEpoch: DEMO_REFUND_DEADLINE_EPOCH,
+          saleEndEpoch: window.saleEnd,
+          eventEpoch: window.event,
+          refundDeadlineEpoch: window.refundDeadline,
           organiserComponent: account,
           venueComponent: account,
           organiserBps: 8000,
@@ -5711,9 +5816,9 @@ function TariTab() {
             templateAddress: tpl,
             accountComponent: account,
             saleStartEpoch: saleStart,
-            saleEndEpoch: DEMO_SALE_END_EPOCH,
-            eventEpoch: DEMO_EVENT_EPOCH,
-            refundDeadlineEpoch: DEMO_REFUND_DEADLINE_EPOCH,
+            saleEndEpoch: window.saleEnd,
+            eventEpoch: window.event,
+            refundDeadlineEpoch: window.refundDeadline,
             maxFee: "500000",
             instructions,
           }),
@@ -5749,7 +5854,7 @@ function TariTab() {
               params: { instructions, maxFee: "500000", dryRun: true },
             }),
             45000,
-            "The wallet's dry run did not answer in 45 seconds, so nothing was submitted.",
+            "The wallet did not answer in 45 seconds, so nothing was submitted.",
           )) as { error?: string } | null;
           if (dry && typeof dry === "object" && dry.error) {
             throw new Error(dry.error);
@@ -5757,13 +5862,13 @@ function TariTab() {
         } catch (e) {
           if (classifyDryRunError(e) === "indexer-unreachable") {
             setCreateMsg(
-              "The wallet could not reach Tari's record, so the dry run could not check the transaction in advance. The server's own checks passed, and nothing has been sent. You can continue anyway — Sapient still asks you to approve the real transaction first, and the chain will reject it if it is invalid.",
+              "The wallet could not reach Tari's record, so the check could not run in advance. The server's own checks passed, and nothing has been sent. You can continue anyway. Sapient still asks you to approve the real transaction first, and the chain will reject it if it is invalid.",
             );
             setShowContinueWithoutDryRun(true);
             return;
           }
           setCreateMsg(
-            `The dry run did not pass, so nothing was submitted. ${walletErrorText(e, "pay")}`,
+            `The advance check did not pass, so nothing was submitted. ${walletErrorText(e, "pay")}`,
           );
           return;
         }
@@ -5938,7 +6043,7 @@ function TariTab() {
           <>
             <button
               type="button"
-              aria-label="Continue without the dry run"
+              aria-label="Continue without the advance check"
               disabled={createBusy}
               onClick={() => void createDemoEvent(true)}
               className="dl-press mt-3 rounded-full px-4 py-2 text-sm font-bold"
@@ -5976,7 +6081,7 @@ function TariTab() {
                 <span aria-hidden="true" className="dl-live-dot inline-block h-2.5 w-2.5 rounded-full" style={{ background: n.ok ? "var(--lime-bright)" : "var(--accent)" }} />
                 {n.network === "mainnet" ? "Mainnet" : "Esmeralda"}
               </p>
-              {n.ok ? (<p className="mt-2 text-sm">Live</p>) : (<p className="mt-2 text-sm" style={{ color: "var(--accent)" }}>Not answering right now. {n.error}</p>)}
+              {n.ok ? (<p className="mt-2 text-sm">Live</p>) : (<p className="mt-2 text-sm" style={{ color: "var(--accent-text)" }}>Not answering right now. {n.error}</p>)}
               {n.ok && (
                 <details className="mt-2">
                   <summary className="cursor-pointer text-sm font-bold">Details</summary>
@@ -6049,7 +6154,7 @@ const CHECKLIST_DEFS = [
   {
     key: "video",
     label: "Decide who runs the door with you",
-    hint: "Anyone signed in as you on a second phone can scan tickets in.",
+    hint: "Only one phone stays signed in at a time. A second sign in signs the first phone out, so pick one door phone and sign it in last.",
   },
   {
     key: "announcement",
@@ -6175,6 +6280,9 @@ function OrganiserEvent({ ev }: { ev: EventT }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const scanStreamRef = useRef<MediaStream | null>(null);
   const scanTimerRef = useRef<number | null>(null);
+  // One decode at a time: without this, overlapping 350ms ticks
+  // could both decode the same QR and both call check in.
+  const scanDecodingRef = useRef(false);
 
   const stopScanner = () => {
     if (scanTimerRef.current !== null) {
@@ -6228,6 +6336,8 @@ function OrganiserEvent({ ev }: { ev: EventT }) {
         scanTimerRef.current = window.setInterval(async () => {
           const v = videoRef.current;
           if (!v || v.readyState < 2) return;
+          if (scanDecodingRef.current) return;
+          scanDecodingRef.current = true;
           try {
             if (bd) {
               const found = await bd.detect(v);
@@ -6236,14 +6346,22 @@ function OrganiserEvent({ ev }: { ev: EventT }) {
               return;
             }
             if (!ctx || !v.videoWidth || !v.videoHeight) return;
-            if (canvas.width !== v.videoWidth) canvas.width = v.videoWidth;
-            if (canvas.height !== v.videoHeight) canvas.height = v.videoHeight;
-            ctx.drawImage(v, 0, 0, canvas.width, canvas.height);
-            const frame = ctx.getImageData(0, 0, canvas.width, canvas.height);
+            // Downscale before decoding: a QR reads fine at 640px
+            // wide, and decoding a full phone frame every tick is
+            // slow on a low end phone.
+            const scale = Math.min(1, 640 / v.videoWidth);
+            const w = Math.max(1, Math.round(v.videoWidth * scale));
+            const h = Math.max(1, Math.round(v.videoHeight * scale));
+            if (canvas.width !== w) canvas.width = w;
+            if (canvas.height !== h) canvas.height = h;
+            ctx.drawImage(v, 0, 0, w, h);
+            const frame = ctx.getImageData(0, 0, w, h);
             const raw = decodeQrImageData(frame.data, frame.width, frame.height);
             if (raw) onRaw(raw);
           } catch {
             /* a frame that will not decode is normal; keep scanning */
+          } finally {
+            scanDecodingRef.current = false;
           }
         }, 350);
       });
@@ -6346,25 +6464,15 @@ function OrganiserEvent({ ev }: { ev: EventT }) {
           same ticket.
         </p>
         <p className="mt-2 text-sm leading-relaxed text-[var(--dim)]">
-          On-chain check-in is not wired yet: it needs a ticket proof
-          instruction that is not verified. The door scan here records
-          the check-in in the app.
+          Check in on Tari is not ready yet: it needs a ticket proof
+          step that is not verified. The door scan here records the
+          check in in the app.
         </p>
-        <div className="mt-2 flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            aria-label="Check in on chain"
-            disabled
-            className="rounded-full border border-[var(--border)] px-4 py-2 text-sm font-bold opacity-60"
-          >
-            Check in on chain
-          </button>
-          <span className="text-xs text-[var(--dim)]">
-            {esmeraldaEpoch !== null && esmeraldaEpoch < DEMO_EVENT_EPOCH
-              ? "The event has not started on chain yet."
-              : "Not available yet. The scan above is the door check-in."}
-          </span>
-        </div>
+        <p className="mt-2 text-xs text-[var(--dim)]">
+          {esmeraldaEpoch !== null && esmeraldaEpoch < DEMO_CREATED_EVENT_EPOCH
+            ? "The event has not started on Tari yet."
+            : "Not available yet. The scan above is the door check in."}
+        </p>
         <div className="mt-3">
           {scanning ? (
             <div>
@@ -6439,7 +6547,7 @@ function OrganiserEvent({ ev }: { ev: EventT }) {
             {checkIn.isPending ? "Checking…" : offline ? "Queue scan" : "Scan / check"}
           </button>
         </div>
-        {doorError && <p className="mt-2 text-sm font-medium text-[var(--accent)]">{doorError}</p>}
+        {doorError && <p className="mt-2 text-sm font-medium text-[var(--accent-text)]">{doorError}</p>}
         {doorResult && (
           <p
             className="mt-3 rounded-2xl px-4 py-3 font-display text-lg font-bold"
@@ -7024,7 +7132,7 @@ function CreateEvent({
             </div>
           </div>
 
-          {error && <p className="text-sm font-medium text-[var(--accent)]">{error}</p>}
+          {error && <p className="text-sm font-medium text-[var(--accent-text)]">{error}</p>}
           <button
             type="button"
             aria-label="Publish this event to the board"
@@ -7211,7 +7319,7 @@ function WalletConnectPanel({
               disabled={unlink.isPending}
               onClick={() => void disconnect()}
               className="dl-press rounded-full border px-4 py-2 text-sm font-bold"
-              style={{ borderColor: "var(--accent)", color: "var(--accent)" }}
+              style={{ borderColor: "var(--accent)", color: "var(--accent-text)" }}
             >
               {unlink.isPending ? "Disconnecting…" : "Disconnect wallet"}
             </button>
@@ -7581,7 +7689,7 @@ function ProfileSheet({
               </p>
             )}
           </div>
-          {error && <p className="text-sm font-medium text-[var(--accent)]">{error}</p>}
+          {error && <p className="text-sm font-medium text-[var(--accent-text)]">{error}</p>}
           <button
             type="button"
             aria-label="Save your profile"
@@ -7661,7 +7769,7 @@ function ProfileSheet({
                   setConfirmDelete(true);
                 }}
                 className="dl-press mt-3 rounded-full border px-4 py-2 text-sm font-bold"
-                style={{ borderColor: "var(--accent)", color: "var(--accent)" }}
+                style={{ borderColor: "var(--accent)", color: "var(--accent-text)" }}
               >
                 Delete my account
               </button>

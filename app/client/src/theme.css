@@ -33,6 +33,11 @@
   --border: #d9cdb6;
   --accent: #ff4d3d;
   --accent-ink: #ffffff;
+  /* Text in accent or lime, dark enough to read at 4.5:1 on the
+     light surfaces. The coral fill stays #ff4d3d; only text uses
+     these tokens. */
+  --accent-text: #b3271a;
+  --lime-text: #4a6a00;
   --lime: #6f9a0e;
   --lime-bright: #c6f24e;
   --plum: #221638;
@@ -56,12 +61,16 @@
     --dim: #a99fd1;
     --border: #3a2f5c;
     --lime: #c6f24e;
+    /* On the dark surface the accent text lightens instead: the
+       light-mode dark red would read at only 2.61:1 here. */
+    --accent-text: #ff8a7a;
+    --lime-text: #c6f24e;
   }
 }
 
 @layer base {
   button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) {
-    min-height: 2.25rem;
+    min-height: 2.75rem;
   }
   html {
     -webkit-text-size-adjust: 100%;
