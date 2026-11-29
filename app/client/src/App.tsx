@@ -535,6 +535,7 @@ function AccountPanel({
         avatarGender,
         avatarHue,
         walletAddress: "",
+        deviceLabel: "This phone",
         avatarImageDataBase64: uploadPhoto?.dataBase64 ?? "",
         avatarImageMimeType: uploadPhoto?.mimeType ?? "",
       }),
@@ -547,7 +548,7 @@ function AccountPanel({
   });
   const signIn = useMutation({
     mutationFn: async () =>
-      await api.signInByHandle({ handle: handle.trim(), pin: pin.trim() }),
+      await api.signInByHandle({ handle: handle.trim(), pin: pin.trim(), deviceLabel: "This phone" }),
     onSuccess: (data) => {
       if (data.sessionToken) setSessionToken(data.sessionToken);
       refreshProfile();
@@ -557,7 +558,7 @@ function AccountPanel({
   });
   const walletSignIn = useMutation({
     mutationFn: async (walletAddress: string) =>
-      await api.signInWithWallet({ walletAddress }),
+      await api.signInWithWallet({ walletAddress, deviceLabel: "This phone" }),
     onSuccess: (data) => {
       if (data.sessionToken) setSessionToken(data.sessionToken);
       refreshProfile();
@@ -573,6 +574,7 @@ function AccountPanel({
         pin: pin.trim(),
         walletAddress: w.walletAddress,
         network: w.network,
+        deviceLabel: "This phone",
         avatarStyle,
         avatarGender,
         avatarHue,
@@ -6173,7 +6175,7 @@ const CHECKLIST_DEFS = [
   {
     key: "video",
     label: "Decide who runs the door with you",
-    hint: "Only one phone stays signed in at a time. A second sign in signs the first phone out, so pick one door phone and sign it in last.",
+    hint: "Your door phone and your own phone can both stay signed in now. Sign the door phone in once and it stays signed in.",
   },
   {
     key: "announcement",
@@ -7535,6 +7537,33 @@ function ProfileSheet({
     },
     onError: (e) => setAuthMsg(e.message),
   });
+  // Signed in devices (multi-session, migration 0017): every device
+  // that signed in since the change lists here, newest first. A
+  // device signed in before the change has no row, so it appears
+  // only after it signs in again.
+  const sessionsQ = useQuery({
+    queryKey: ["sessions"],
+    queryFn: () => api.listMySessions({}),
+  });
+  const [sessionsMsg, setSessionsMsg] = useState("");
+  const revokeSession = useMutation({
+    mutationFn: async (sessionId: string) =>
+      await api.revokeSession({ sessionId }),
+    onSuccess: (_data, sessionId) => {
+      const revokedCurrent = sessionsQ.data?.sessions.find(
+        (s) => s.id === sessionId,
+      )?.current;
+      if (revokedCurrent) {
+        clearSessionToken();
+        queryClient.invalidateQueries({ queryKey: ["profile"] });
+        onSignedOut?.();
+        onClose();
+        return;
+      }
+      queryClient.invalidateQueries({ queryKey: ["sessions"] });
+    },
+    onError: (e) => setSessionsMsg(e.message),
+  });
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleteMsg, setDeleteMsg] = useState("");
   const deleteAccount = useMutation({
@@ -7733,6 +7762,53 @@ function ProfileSheet({
             <p className="font-display text-base font-bold">Account &amp; wallet</p>
             <WalletConnectPanel profile={profile} onGuide={onGuide} />
             {authMsg && <p className="mt-2 text-sm font-medium" role="status">{authMsg}</p>}
+          </div>
+          <div className="dl-zoom rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-4">
+            <p className="text-sm font-bold">Signed in devices</p>
+            <p className="mt-1 text-sm leading-relaxed text-[var(--dim)]">
+              These phones stay signed in. Sign out a phone you do not use
+              any more.
+            </p>
+            {sessionsQ.isPending && (
+              <p className="mt-2 text-sm text-[var(--dim)]">Loading devices…</p>
+            )}
+            {sessionsQ.isError && (
+              <p className="mt-2 text-sm font-medium" role="status">
+                Could not load your devices. Try again in a moment.
+              </p>
+            )}
+            {sessionsQ.data && sessionsQ.data.sessions.length === 0 && (
+              <p className="mt-2 text-sm text-[var(--dim)]">
+                No devices are listed yet. This phone signed in before this
+                list was added, so sign in again to see it here.
+              </p>
+            )}
+            {sessionsQ.data?.sessions.map((s) => (
+              <div
+                key={s.id}
+                className="mt-2 flex min-h-11 items-center justify-between gap-3 border-t border-[var(--border)] pt-2 text-sm"
+              >
+                <span>
+                  <span className="font-bold">{s.deviceLabel}</span>
+                  {s.current ? " · This device" : ""}
+                  <span className="block text-xs text-[var(--dim)]">
+                    Signed in {fmtDate(s.createdAt)}
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  aria-label={`Sign out ${s.deviceLabel}`}
+                  disabled={revokeSession.isPending}
+                  onClick={() => revokeSession.mutate(s.id)}
+                  className="dl-press shrink-0 rounded-full border border-[var(--border)] px-4 py-2 text-sm font-bold"
+                >
+                  Sign out
+                </button>
+              </div>
+            ))}
+            {sessionsMsg && (
+              <p className="mt-2 text-sm font-medium" role="status">{sessionsMsg}</p>
+            )}
           </div>
           <div className="dl-zoom rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-4">
             <p className="text-sm font-bold">Soon, your door host</p>

@@ -522,20 +522,29 @@ export async function verifyLegacySignInPin(
   return timingSafeEqual(actualBuf, expected);
 }
 
-// --- Security audit 2026-11-25: per-device session tokens -------------
+// --- Security audit 2026-11-25, multi-session 2026-11-29 ---------
 // The profiles table holds ONE row (id 1) shared by the whole shared
-// database, so it cannot tell who is calling: before this audit every
+// database, so it cannot tell who is calling: before the audit every
 // action that read that row acted as whoever signed in last, and anyone
 // on the internet could call deleteAccount with no credential at all.
 // Sign in / sign up now issue a random 32 byte token; only its SHA-256
-// is stored on the profile row. The client keeps the token in its own
-// localStorage and sends it with every call; dispatch puts its hash on
+// is stored. The client keeps the token in its own localStorage and
+// sends it with every call; dispatch puts its hash on
 // ctx.sessionTokenHash. Actions that act as the signed in member must
 // go through requireSessionProfile, which refuses when the token does
-// not match. A second device signing in replaces the stored hash, so
-// the first device is signed out rather than silently sharing the
-// account. This is one concurrent session by design; a per-account
-// sessions table is the follow-up if multi-device sign in is wanted.
+// not match.
+//
+// Multi-session (migration 0017, 2026-11-29): a sign in now inserts
+// a row in the sessions table as well as writing the legacy hash on
+// the profile row, so the door phone and the member's own phone stay
+// signed in at the same time. A token is accepted when it matches
+// EITHER the legacy profile hash (a device signed in before 0017
+// keeps working until it signs in again) OR a sessions row whose
+// account matches the profile row's account. The account check
+// matters: the profile row is shared and a later sign in by another
+// member rewrites it, so a sessions row for the old account must
+// stop working once the profile row belongs to someone else, exactly
+// as the old single-hash behaviour did.
 export function issueSessionToken(): string {
   return randomBytes(32).toString("hex");
 }
@@ -552,12 +561,50 @@ function sessionHashesMatch(stored: string | null, presented: string | null): bo
   return timingSafeEqual(a, b);
 }
 
+async function findSessionByHash(db: Db, tokenHash: string) {
+  const rows = await db
+    .select()
+    .from(schema.sessions)
+    .where(eq(schema.sessions.tokenHash, tokenHash));
+  return rows[0] ?? null;
+}
+
+// True when the presented token is this profile's session, either
+// through the legacy profile hash or through a sessions row for the
+// same account. Touching last seen is best effort: a failed touch
+// must never sign a valid device out.
+async function isSessionValid(
+  db: Db,
+  ctx: ActionContext,
+  profileRow: Awaited<ReturnType<typeof getProfileRow>>,
+): Promise<boolean> {
+  const presented = ctx.sessionTokenHash ?? null;
+  if (!presented || !profileRow) return false;
+  if (sessionHashesMatch(profileRow.sessionTokenHash ?? null, presented)) {
+    return true;
+  }
+  const session = await findSessionByHash(db, presented);
+  if (!session) return false;
+  if (profileRow.accountId !== null && session.accountId !== profileRow.accountId) {
+    return false;
+  }
+  try {
+    await db
+      .update(schema.sessions)
+      .set({ lastSeenAt: new Date() })
+      .where(eq(schema.sessions.id, session.id));
+  } catch {
+    // Last seen is only a display detail; ignore a failed touch.
+  }
+  return true;
+}
+
 // Returns the shared profile row only when the caller presents the
 // session token issued to it. Throws otherwise, so unauthenticated
 // callers can never act as the signed in member.
 export async function requireSessionProfile(db: Db, ctx: ActionContext) {
   const row = await getProfileRow(db);
-  if (!row || !sessionHashesMatch(row.sessionTokenHash ?? null, ctx.sessionTokenHash ?? null)) {
+  if (!row || !(await isSessionValid(db, ctx, row))) {
     throw new Error("You are not signed in on this device. Sign in again.");
   }
   return row;
@@ -1110,6 +1157,12 @@ const REFERENCE_EVENTS: Array<{
 // session token for this device. Returns the plain token: the client
 // stores it and sends it with every call; only its SHA-256 is kept
 // in the database, so a database leak does not hand out sessions.
+// Multi-session 2026-11-29: the token is recorded twice, as the
+// legacy hash on the profile row (kept so a device signed in before
+// migration 0017 keeps working) and as a new row in the sessions
+// table, so a second device signing in no longer signs the first
+// one out. deviceLabel is a plain label the client sends, never a
+// fingerprint.
 async function issueProfileSession(
   db: Db,
   values: {
@@ -1120,20 +1173,30 @@ async function issueProfileSession(
     avatarGender: "male" | "female";
     avatarHue: number;
     avatarImageKey: string;
+    deviceLabel?: string;
   },
 ): Promise<string> {
   const token = issueSessionToken();
+  const tokenHash = hashSessionToken(token);
   const row = {
     ...values,
     frame: "none" as const,
     showOnMap: 0,
     showInChat: 1,
-    sessionTokenHash: hashSessionToken(token),
+    sessionTokenHash: tokenHash,
     updatedAt: new Date(),
   };
   const prof = await getProfileRow(db);
   if (prof) await db.update(schema.profiles).set(row).where(eq(schema.profiles.id, 1));
   else await db.insert(schema.profiles).values({ id: 1, ...row });
+  await db.insert(schema.sessions).values({
+    id: randomBytes(16).toString("hex"),
+    accountId: values.accountId,
+    tokenHash,
+    deviceLabel: (values.deviceLabel ?? "").trim().slice(0, 40),
+    createdAt: new Date(),
+    lastSeenAt: new Date(),
+  });
   return token;
 }
 
@@ -1237,12 +1300,13 @@ export const actions = {
     input: z.object({}),
     response: z.object({ profile: profileShape.nullable() }),
     async handler(db, _args, ctx): Promise<{ profile: z.infer<typeof profileShape> | null }> {
-      // Audit 2026-11-25: the profile row is shared, so it is only
-      // returned to the device holding the session token issued at
-      // sign in. Without it the caller is signed out, not the last
-      // member who signed in on this database.
+      // Audit 2026-11-25, multi-session 2026-11-29: the profile row is
+      // shared, so it is only returned to a device holding a session
+      // token issued at sign in, either the legacy profile hash or a
+      // sessions row for the same account. Without it the caller is
+      // signed out, not the last member who signed in on this database.
       const row = await getProfileRow(db);
-      if (!row || !sessionHashesMatch(row.sessionTokenHash ?? null, ctx.sessionTokenHash ?? null)) {
+      if (!row || !(await isSessionValid(db, ctx, row))) {
         return { profile: null };
       }
       let walletAddress = "";
@@ -3911,6 +3975,7 @@ export const actions = {
       avatarGender: z.enum(["male", "female"]),
       avatarHue: z.number().int().min(0).max(360),
       walletAddress: z.string().trim().max(220),
+      deviceLabel: z.string().trim().max(40).optional().default(""),
       ...avatarImageFields,
     }),
     response: z.object({ ok: z.literal(true), id: z.number(), memberCount: z.number(), sessionToken: z.string() }),
@@ -3947,7 +4012,7 @@ export const actions = {
         .update(schema.emailVerifications)
         .set({ consumed: 1 })
         .where(eq(schema.emailVerifications.id, ver.id));
-      const sessionToken = await issueProfileSession(db, { accountId: row.id, displayName: args.displayName, handle, avatarStyle: args.avatarStyle, avatarGender: args.avatarGender, avatarHue: args.avatarHue, avatarImageKey });
+      const sessionToken = await issueProfileSession(db, { accountId: row.id, displayName: args.displayName, handle, avatarStyle: args.avatarStyle, avatarGender: args.avatarGender, avatarHue: args.avatarHue, avatarImageKey, deviceLabel: args.deviceLabel });
       const all = await db.select().from(schema.accounts);
       ctx.invalidateQueries();
       return { ok: true, id: row.id, memberCount: all.length, sessionToken };
@@ -3962,6 +4027,7 @@ export const actions = {
       pin: z.string().regex(/^\d{4,6}$/, "Your sign in PIN must be 4 to 6 digits."),
       walletAddress: z.string().trim().min(8).max(220),
       network: z.string().trim().max(40),
+      deviceLabel: z.string().trim().max(40).optional().default(""),
       avatarStyle: z.enum(["upload", "m-classic", "m-waves", "m-cap", "m-locs", "f-bob", "f-curls", "f-ponytail", "f-braids"]),
       avatarGender: z.enum(["male", "female"]),
       avatarHue: z.number().int().min(0).max(360),
@@ -3984,7 +4050,7 @@ export const actions = {
       const inserted = await db.insert(schema.accounts).values({ displayName: args.displayName, handle, email: "", avatarStyle: args.avatarStyle, avatarGender: args.avatarGender, avatarHue: args.avatarHue, avatarImageKey, walletAddress: args.walletAddress, walletConnected: 1, walletNetwork: args.network, signInPinHash: hashSignInPinV2(handle, args.pin) }).returning({ id: schema.accounts.id });
       const row = inserted[0];
       if (!row) throw new Error("Could not create your account.");
-      const sessionToken = await issueProfileSession(db, { accountId: row.id, displayName: args.displayName, handle, avatarStyle: args.avatarStyle, avatarGender: args.avatarGender, avatarHue: args.avatarHue, avatarImageKey });
+      const sessionToken = await issueProfileSession(db, { accountId: row.id, displayName: args.displayName, handle, avatarStyle: args.avatarStyle, avatarGender: args.avatarGender, avatarHue: args.avatarHue, avatarImageKey, deviceLabel: args.deviceLabel });
       const all = await db.select().from(schema.accounts);
       ctx.invalidateQueries();
       return { ok: true, id: row.id, memberCount: all.length, sessionToken };
@@ -3996,6 +4062,7 @@ export const actions = {
     input: z.object({
       handle: z.string().trim().min(2).max(30),
       pin: z.string().regex(/^\d{4,6}$/, "Enter the 4 to 6 digit PIN you chose when you joined."),
+      deviceLabel: z.string().trim().max(40).optional().default(""),
     }),
     response: z.object({ ok: z.literal(true), displayName: z.string(), sessionToken: z.string() }),
     async handler(db, args, ctx): Promise<{ ok: true; displayName: string; sessionToken: string }> {
@@ -4024,7 +4091,7 @@ export const actions = {
           .set({ signInPinHash: hashSignInPinV2(handle, args.pin) })
           .where(eq(schema.accounts.id, acc.id));
       }
-      const sessionToken = await issueProfileSession(db, { accountId: acc.id, displayName: acc.displayName, handle: acc.handle, avatarStyle: acc.avatarStyle, avatarGender: acc.avatarGender, avatarHue: acc.avatarHue, avatarImageKey: acc.avatarImageKey });
+      const sessionToken = await issueProfileSession(db, { accountId: acc.id, displayName: acc.displayName, handle: acc.handle, avatarStyle: acc.avatarStyle, avatarGender: acc.avatarGender, avatarHue: acc.avatarHue, avatarImageKey: acc.avatarImageKey, deviceLabel: args.deviceLabel });
       ctx.invalidateQueries();
       return { ok: true, displayName: acc.displayName, sessionToken };
     },
@@ -4032,13 +4099,13 @@ export const actions = {
 
   signInWithWallet: {
     description: "Signs in the member whose account is linked to the connected Tari wallet address and restores their profile.",
-    input: z.object({ walletAddress: z.string().trim().min(8).max(220) }),
+    input: z.object({ walletAddress: z.string().trim().min(8).max(220), deviceLabel: z.string().trim().max(40).optional().default("") }),
     response: z.object({ ok: z.literal(true), displayName: z.string(), sessionToken: z.string() }),
     async handler(db, args, ctx): Promise<{ ok: true; displayName: string; sessionToken: string }> {
       const rows = await db.select().from(schema.accounts).where(eq(schema.accounts.walletAddress, args.walletAddress));
       const acc = rows[0];
       if (!acc) throw new Error("No Doorlist account is linked to that wallet yet. Create an account first, then link your wallet in your profile.");
-      const sessionToken = await issueProfileSession(db, { accountId: acc.id, displayName: acc.displayName, handle: acc.handle, avatarStyle: acc.avatarStyle, avatarGender: acc.avatarGender, avatarHue: acc.avatarHue, avatarImageKey: acc.avatarImageKey });
+      const sessionToken = await issueProfileSession(db, { accountId: acc.id, displayName: acc.displayName, handle: acc.handle, avatarStyle: acc.avatarStyle, avatarGender: acc.avatarGender, avatarHue: acc.avatarHue, avatarImageKey: acc.avatarImageKey, deviceLabel: args.deviceLabel });
       ctx.invalidateQueries();
       return { ok: true, displayName: acc.displayName, sessionToken };
     },
@@ -4091,11 +4158,86 @@ export const actions = {
   },
 
   signOut: {
-    description: "Signs out on this device by clearing the local session profile. The member account itself stays in the database.",
+    description: "Signs out on this device only: deletes this device's sessions row and, when this device was signed in before multi-session, clears the legacy profile hash it matched. Other signed-in devices stay signed in, and the member account and profile stay in the database.",
     input: z.object({}),
     response: z.object({ ok: z.literal(true) }),
     async handler(db, _args, ctx): Promise<{ ok: true }> {
-      await db.delete(schema.profiles).where(eq(schema.profiles.id, 1));
+      const hash = ctx.sessionTokenHash ?? null;
+      if (hash) {
+        await db.delete(schema.sessions).where(eq(schema.sessions.tokenHash, hash));
+        const row = await getProfileRow(db);
+        if (row && sessionHashesMatch(row.sessionTokenHash ?? null, hash)) {
+          await db
+            .update(schema.profiles)
+            .set({ sessionTokenHash: null })
+            .where(eq(schema.profiles.id, 1));
+        }
+      }
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  },
+
+  listMySessions: {
+    description: "Lists the devices signed in to the signed in member's account, newest first, with the label each device sent and when it was last seen. The device calling is marked as this device.",
+    input: z.object({}),
+    response: z.object({
+      sessions: z.array(
+        z.object({
+          id: z.string(),
+          deviceLabel: z.string(),
+          createdAt: z.string(),
+          lastSeenAt: z.string(),
+          current: z.boolean(),
+        }),
+      ),
+    }),
+    async handler(db, _args, ctx) {
+      const profile = await requireSessionProfile(db, ctx);
+      if (profile.accountId === null) return { sessions: [] };
+      const rows = await db
+        .select()
+        .from(schema.sessions)
+        .where(eq(schema.sessions.accountId, profile.accountId))
+        .orderBy(desc(schema.sessions.createdAt));
+      return {
+        sessions: rows.map((r) => ({
+          id: r.id,
+          deviceLabel: r.deviceLabel || "This phone",
+          createdAt: r.createdAt.toISOString(),
+          lastSeenAt: r.lastSeenAt.toISOString(),
+          current: sessionHashesMatch(r.tokenHash, ctx.sessionTokenHash ?? null),
+        })),
+      };
+    },
+  },
+
+  revokeSession: {
+    description: "Signs out one device from the signed in member's account by deleting that device's sessions row. A device signed in before multi-session has no row, so it is signed out from Log out on that device instead.",
+    input: z.object({ sessionId: z.string().min(1).max(64) }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(db, args, ctx): Promise<{ ok: true }> {
+      const profile = await requireSessionProfile(db, ctx);
+      const rows = await db
+        .select()
+        .from(schema.sessions)
+        .where(eq(schema.sessions.id, args.sessionId));
+      const row = rows[0];
+      if (!row || profile.accountId === null || row.accountId !== profile.accountId) {
+        throw new Error("That device sign in was not found.");
+      }
+      await db.delete(schema.sessions).where(eq(schema.sessions.id, args.sessionId));
+      // If the revoked device was the last one to sign in, its token
+      // is also the legacy hash on the profile row: clear that hash
+      // too, or the revoked token would still be accepted through
+      // the fallback. Other devices keep their own sessions rows.
+      const profileRow = await getProfileRow(db);
+      if (profileRow && sessionHashesMatch(profileRow.sessionTokenHash ?? null, row.tokenHash)) {
+        await db
+          .update(schema.profiles)
+          .set({ sessionTokenHash: null })
+          .where(eq(schema.profiles.id, 1));
+      }
       ctx.invalidateQueries();
       return { ok: true };
     },
@@ -4118,6 +4260,7 @@ export const actions = {
       const statements: BatchItem<"sqlite">[] = [
         db.delete(schema.accounts).where(eq(schema.accounts.id, prof.accountId)),
         db.delete(schema.profiles).where(eq(schema.profiles.id, 1)),
+        db.delete(schema.sessions).where(eq(schema.sessions.accountId, prof.accountId)),
         db.delete(schema.going).where(eq(schema.going.isSelf, 1)),
       ];
       if (acc && acc.email) {

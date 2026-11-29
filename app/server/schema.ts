@@ -3,6 +3,7 @@
 // the UI and stored here.
 
 import {
+  index,
   integer,
   real,
   sqliteTable,
@@ -47,10 +48,33 @@ export const profiles = sqliteTable("profiles", {
   showInChat: integer("show_in_chat").notNull().default(1),
   // SHA-256 of the random session token issued at sign in / sign up.
   // The token itself is never stored. Null means no device is signed
-  // in on this profile row. See SECURITY_AUDIT.md.
+  // in on this profile row. See SECURITY_AUDIT.md. Since migration
+  // 0017 this is only the legacy fallback: new sign ins also insert
+  // a row in the sessions table, so several devices stay signed in
+  // at once. The column stays so a device signed in before 0017
+  // keeps working until it signs in again.
   sessionTokenHash: text("session_token_hash"),
   updatedAt: ts("updated_at"),
 });
+
+// One row per signed-in device (migration 0017). A second sign in
+// inserts a new row instead of replacing the single hash on the
+// profile row, so the door phone and the member's own phone stay
+// signed in at the same time. Only the SHA-256 of the random token
+// is stored, never the token itself. deviceLabel is a plain label
+// the client sends ("This phone"); it is never a fingerprint.
+export const sessions = sqliteTable(
+  "sessions",
+  {
+    id: text("id").primaryKey(),
+    accountId: integer("account_id").notNull(),
+    tokenHash: text("token_hash").notNull().unique(),
+    deviceLabel: text("device_label").notNull().default(""),
+    createdAt: ts("created_at"),
+    lastSeenAt: ts("last_seen_at"),
+  },
+  (t) => [index("sessions_account_id_idx").on(t.accountId)],
+);
 
 export const events = sqliteTable("events", {
   id: integer("id").primaryKey({ autoIncrement: true }),
