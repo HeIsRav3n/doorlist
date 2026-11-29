@@ -1,3 +1,54 @@
+## Fresh demo event on Tari 2026-11-29 (web port only)
+
+Root cause, proven by the user's live screenshot 2026-11-29
+~06:46 CST: an on-chain buy on the demo event failed with
+TemplateError "Sale has ended". Transaction
+156f7d2232df05a0918c5211e6c0c7fb8826384b3696215962875a55b7f6eac7,
+epoch 13497, fee paid 2644 uT, no ticket issued. The demo event
+was created 2026-11-25 with sale_end_epoch 13490 and event_epoch
+13506, from demoEpochWindow(saleStart) = saleEnd +110, refund
++120, event +126. So the sale ended ~16 epochs (~16 hours)
+BEFORE the event starts, and any buy after epoch 13490 is
+refused by the template (buy asserts epoch <= sale_end_epoch).
+The "Put the demo event on Tari" button is hidden once a
+component address is saved, so there was no way in the app to
+recover.
+
+Fix, all in client/src/App.tsx plus new client/src/demo-event.ts:
+- New `freshDemoEpochWindow(saleStart)` in demo-event.ts: saleEnd
+  live + 12, refund live + 13, event live + 14, about a 12-hour
+  buy window and an event start about 14 hours out. The long
+  window (+110/+120/+126) is unchanged for a first create.
+- Live tab now shows a second button even when a component
+  address is already saved: "Put a fresh demo event on Tari",
+  with the plain line "The first demo event's sale has ended, so
+  no more tickets can be bought on Tari from it. This puts a fresh
+  one on Tari with a sale that is open now." It reuses the
+  existing createDemoEvent machinery (pre-flight, wallet dry run
+  with timeout, continue-anyway, runTransactionRequest, saving
+  the new component address via savetariconfig), with its own
+  continue-anyway path. The new component overwrites the saved
+  tari_config componentAddress; the old component
+  component_8efa87085e3d61a468b5dc96ea79edfde7e0f3379dfbb859b0fba3bfe7e35cde
+  stays on chain, just no longer referenced.
+- Door mode now reads the fresh event's start epoch:
+  recordDemoEventEpoch(window.event) on a successful create,
+  readDemoEventEpoch() in the door mode line (falls back to the
+  first event's 13506 before any create on this device), so it
+  does not claim the old event has started.
+- Buy path verified, not changed: TicketTypeCard reads the
+  component address from the saved config
+  (configQ.data?.config?.componentAddress), no hardcoded old
+  component anywhere, so a buy after the fresh create goes to
+  the new event.
+- Tests 174/174 (168 + 6 new in client/src/demo-event.test.ts:
+  long window unchanged, short window saleEnd live+12 / refund
+  +13 / event +14 with saleEnd <= eventEpoch, fallback start
+  13506, fresh button renders when a component is saved, buy
+  reads the saved config component, first-create button kept),
+  typecheck clean, build clean. polish.test.ts now reads the
+  window lines from demo-event.ts, where they live.
+
 ## Vitest upgrade + DB error mapping 2026-11-29 (web port only)
 
 Two audit follow-ups, the last open ones.

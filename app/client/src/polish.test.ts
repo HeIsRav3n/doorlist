@@ -145,13 +145,16 @@ describe("pay and scan guards", () => {
   });
 
   it("works the demo event window out from the live epoch, never hard coded", () => {
-    expect(src).toContain("saleEnd: saleStart + 110");
-    expect(src).toContain("refundDeadline: saleStart + 120");
-    expect(src).toContain("event: saleStart + 126");
-    expect(src).not.toContain("DEMO_SALE_END_EPOCH");
-    expect(src).not.toContain("DEMO_REFUND_DEADLINE_EPOCH");
+    // The windows live in ./demo-event.ts now; App.tsx imports them.
+    const demo = readFileSync(join(dir, "demo-event.ts"), "utf-8");
+    expect(demo).toContain("saleEnd: saleStart + 110");
+    expect(demo).toContain("refundDeadline: saleStart + 120");
+    expect(demo).toContain("event: saleStart + 126");
+    expect(demo).not.toContain("DEMO_SALE_END_EPOCH");
+    expect(demo).not.toContain("DEMO_REFUND_DEADLINE_EPOCH");
     // The created event's own start is kept only for the door mode line.
-    expect(src).toContain("DEMO_CREATED_EVENT_EPOCH = 13506");
+    expect(demo).toContain("DEMO_CREATED_EVENT_EPOCH = 13506");
+    expect(src).toContain('from "./demo-event"');
   });
 
   it("never falls back to an unrelated balance for a ticket payment", () => {
