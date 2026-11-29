@@ -270,7 +270,16 @@ input, select, textarea {
   0%, 100% { opacity: 1; transform: scale(1); }
   50% { opacity: 0.45; transform: scale(0.8); }
 }
-.dl-view { animation: dl-rise 0.45s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+/* Entrance rise: fill backwards, not both. With both, the finished
+   keyframe leaves transform: translateY(0) on the element forever,
+   and a non none transform on an ancestor makes it the containing
+   block for fixed descendants. The wallet guide button inside the
+   gate then anchored to the gate box instead of the viewport, so
+   on the long join forms it sat at the foot of the page, below
+   the fold, instead of floating at the bottom right of the
+   screen. Backwards keeps the same entrance and leaves no
+   transform behind once it lands. */
+.dl-view { animation: dl-rise 0.45s cubic-bezier(0.2, 0.8, 0.2, 1) backwards; }
 .dl-fade { animation: dl-fade 0.3s ease both; }
 .dl-sheet { animation: dl-pop 0.38s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
 .dl-stagger > * { animation: dl-rise 0.5s cubic-bezier(0.2, 0.8, 0.2, 1) backwards; }
@@ -482,6 +491,10 @@ input, select, textarea {
   border-radius: 999px 999px 0 0;
   background: transparent;
   perspective: 140px;
+  /* The swinging door is clipped to the doorway: at the open end
+     of the swing the panel's top edge projected above the arch
+     and read as a stray red line on the tile. */
+  overflow: hidden;
 }
 .dl-logo-door {
   position: absolute;
@@ -666,10 +679,26 @@ input, select, textarea {
   padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 96px);
 }
 /* The signed out welcome gate has no bottom nav, so his feet sit
-   1rem above the screen bottom. Same peek rule: 16px + 80px peek
-   + 16px gap. */
+   1rem above the screen bottom. The reserve is 140px, not 112:
+   his full size place is 154px tall with his feet 16px up, so
+   the foot needs 170px clear below the last card (card gap and
+   Powered by Tari included) or the zone check keeps him hidden
+   at the foot of a long form even when the safe area is 0. */
 .dl-gate-clear {
-  padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 112px);
+  padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 140px);
+}
+/* Phone gate: the welcome block is centred in the viewport
+   instead of pinning Powered by Tari to the foot of a viewport
+   tall box, which left a wide empty band between Login and the
+   footer on a phone. Desktop keeps its top aligned layout. */
+@media (max-width: 640px) {
+  .dl-gate-clear {
+    justify-content: center;
+  }
+  .dl-gate-clear .dl-gate-powered {
+    margin-top: 1.5rem;
+    padding-top: 0;
+  }
 }
 .dl-soon-figure {
   transform-style: preserve-3d;

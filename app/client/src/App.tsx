@@ -177,10 +177,10 @@ export function App() {
 
   if (!signedIn) {
     return (
-      <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
+      <div className="min-h-dvh bg-[var(--bg)] text-[var(--text)]">
         <SafeAreaTopScrim backgroundColor="var(--bg)" />
         <WelcomeGate onGuide={openGuide} />
-        <SoonCorner />
+        <SoonCorner hideWhenBlocked />
         {showGuide && <WalletGuideSheet onClose={() => setShowGuide(false)} />}
       </div>
     );
@@ -839,8 +839,22 @@ function AccountPanel({
             setView("join");
             setFormMsg("");
           }}
-          className="dl-press dl-glass-btn dl-glass-plum relative w-full rounded-full py-4 text-base font-bold"
+          className="dl-press dl-glass-btn dl-glass-plum relative flex w-full items-center justify-center gap-2 rounded-full py-4 text-base font-bold"
         >
+          <svg
+            width="20"
+            height="20"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.8"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <rect x="2" y="4" width="20" height="16" rx="2" />
+            <path d="m22 7-10 6L2 7" />
+          </svg>
           Join with Email
         </button>
         <div className="flex items-center gap-3" aria-hidden="true">
@@ -857,8 +871,23 @@ function AccountPanel({
               setWalletNote("");
               setNoWallet(false);
             }}
-            className="dl-press dl-glass-btn dl-glass-clear relative w-full rounded-full py-4 text-base font-bold"
+            className="dl-press dl-glass-btn dl-glass-clear relative flex w-full items-center justify-center gap-2 rounded-full py-4 text-base font-bold"
           >
+            <svg
+              width="20"
+              height="20"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M21 12V7H5a2 2 0 0 1 0-4h14v4" />
+              <path d="M3 5v14a2 2 0 0 0 2 2h16v-5" />
+              <path d="M18 12a2 2 0 0 0 0 4h4v-4Z" />
+            </svg>
             Join with Tari wallet
           </button>
           <span
@@ -1643,7 +1672,7 @@ function PoweredByTari({ className = "" }: { className?: string }) {
 
 function WelcomeGate({ onGuide }: { onGuide: () => void }) {
   return (
-    <div className="dl-view dl-gate-clear mx-auto flex min-h-screen w-full max-w-md flex-col px-5 pt-safe">
+    <div className="dl-view dl-gate-clear mx-auto flex min-h-dvh w-full max-w-md flex-col px-5 pt-safe">
       <div className="flex flex-col items-center pt-10 text-center">
         <AnimatedLogo size={128} />
         <h1 className="mt-5" aria-label="Doorlist">
@@ -1658,14 +1687,14 @@ function WelcomeGate({ onGuide }: { onGuide: () => void }) {
         <AccountPanel onGuide={onGuide} />
       </div>
 
-      <PoweredByTari className="mt-auto pt-10" />
+      <PoweredByTari className="dl-gate-powered mt-auto pt-10" />
 
       <button
         type="button"
         aria-label="Open the Tari wallet guide"
         title="Tari wallet guide"
         onClick={onGuide}
-        className="dl-press dl-glass-btn dl-glass-clear fixed right-4 bottom-6 z-40 flex h-14 w-14 items-center justify-center rounded-full"
+        className="dl-press dl-glass-btn dl-glass-clear fixed right-4 bottom-[calc(env(safe-area-inset-bottom,0px)+1.5rem)] z-40 flex h-14 w-14 items-center justify-center rounded-full"
       >
         <svg
           width="26"

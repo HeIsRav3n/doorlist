@@ -189,7 +189,18 @@ function paintsInZone(
   return false;
 }
 
-export function SoonCorner({ aboveNav = false }: { aboveNav?: boolean }) {
+export function SoonCorner({
+  aboveNav = false,
+  hideWhenBlocked = false,
+}: {
+  aboveNav?: boolean;
+  /* On the welcome gate the form text runs full width, so even the
+     54px peek sits on top of the first words of a label or a helper
+     line. There, when his place is blocked at rest he steps away
+     entirely and comes back the moment the place is clear, like
+     the foot of the page. Signed in screens keep the peek. */
+  hideWhenBlocked?: boolean;
+}) {
   const [bubbleOn, setBubbleOn] = useState(false);
   const [tucked, setTucked] = useState<boolean>(() => {
     try {
@@ -336,6 +347,17 @@ export function SoonCorner({ aboveNav = false }: { aboveNav?: boolean }) {
   }, []);
 
   const peek = tucked || scrollTucked || (zoneTucked && !standOverride);
+  // On the gate, a blocked place at rest hides him outright: the
+  // peek would still cover the start of a label. While the page
+  // scrolls he keeps the usual peek, and a tap to stand him up or
+  // his own welcome box always wins over hiding.
+  const hiddenNow =
+    hideWhenBlocked &&
+    zoneTucked &&
+    !scrollTucked &&
+    !tucked &&
+    !bubbleOn &&
+    !standOverride;
 
   const toggleBubble = () => {
     setBubbleOn((prev) => !prev);
@@ -373,7 +395,7 @@ export function SoonCorner({ aboveNav = false }: { aboveNav?: boolean }) {
   return (
     <div
       ref={cornerRef}
-      className="fixed left-3 z-30 flex flex-col items-start gap-2 max-[480px]:flex-row-reverse"
+      className={`fixed left-3 z-30 flex flex-col items-start gap-2 max-[480px]:flex-row-reverse ${hiddenNow ? "invisible opacity-0 pointer-events-none" : ""}`}
       style={{
         bottom: aboveNav
           ? "calc(env(safe-area-inset-bottom, 0px) + 4.25rem)"
