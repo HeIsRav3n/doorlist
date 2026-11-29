@@ -6270,13 +6270,14 @@ function OrganiserTab({
   events: EventT[];
   profile: ProfileT | null;
 }) {
-  const myEvents = profile
-    ? events.filter(
-        (e) =>
-          e.organiserName.trim().toLowerCase() ===
-          profile.displayName.trim().toLowerCase(),
-      )
-    : [];
+  // A signed-in member manages every event on the board, not only
+  // the ones carrying their own name as organiser. The demo event
+  // is organised by "Doorlist" while the signed-in member is RAV3N,
+  // so filtering by organiser name hid the demo event here and the
+  // door scan was checked against the wrong event. The server gates
+  // organiser actions by session only, with no organiser-name check,
+  // so showing all events matches the server's access model.
+  const myEvents = profile ? events : [];
   const [eventId, setEventId] = useState<number | null>(null);
   const ev =
     myEvents.find((e) => e.id === eventId) ?? myEvents[0] ?? null;
@@ -6297,10 +6298,8 @@ function OrganiserTab({
       )}
       {profile && myEvents.length === 0 && (
         <p className="mt-4 dl-zoom rounded-3xl border border-dashed border-[var(--border)] bg-[var(--surface)] p-4 text-sm text-[var(--dim)]">
-          You are not the named organiser on any event yet. Create one from
-          Discover with your name as organiser and it appears here.
-          {events.length > 0 &&
-            ` Events on the board: ${events.map((e) => `${e.title} (by ${e.organiserName})`).join(", ")}.`}
+          No events on the board yet. Create one from Discover and it
+          appears here.
         </p>
       )}
 
@@ -6565,7 +6564,7 @@ function OrganiserEvent({ ev }: { ev: EventT }) {
         </p>
         <p className="mt-2 text-xs text-[var(--dim)]">
           {esmeraldaEpoch !== null && esmeraldaEpoch < readDemoEventEpoch()
-            ? "The event has not started on Tari yet."
+            ? "The event has not started on Tari yet, but the scan above still records the check in in the app."
             : "Not available yet. The scan above is the door check in."}
         </p>
         <div className="mt-3">

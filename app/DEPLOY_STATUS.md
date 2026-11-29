@@ -1,3 +1,44 @@
+## Door scan: organiser list hid the demo event 2026-11-29 (web port only)
+
+Failed scan, 2026-11-29: the user scanned the real on-chain ticket
+DL3RYP1WZT in Organiser door mode on their phone (camera worked, QR
+decoded, code shown) and got "Invalid. No live ticket with that code
+for this event." The ticket exists: bought on Tari 2026-11-29, tx
+f9394969d1ecb8e70ece3c03d1d18c716c93b1cbd4521004616225c1886093a5,
+outcome Commit, demo sold 6, tickets 7.
+
+Root cause, proven from the code: OrganiserTab built myEvents by
+filtering events where organiserName equals the signed-in profile's
+displayName. The signed-in profile is RAV3N, the demo event
+"Doorlist Live Demo - First Door" (event id 1) has organiserName
+"Doorlist", and Rooftop Sessions (event id 2) has organiserName
+"RAV3N". So myEvents contained only Rooftop, ev defaulted to
+Rooftop, and checkIn was called with eventId 2 for a ticket that
+belongs to event 1 — hence invalid. The door scan, the QR decode,
+and the ticket were all fine. Server checkIn looks the ticket up by
+(eventId, code) and returns invalid when no row matches.
+
+Fix, client only, no template change, no event data change, no
+server change:
+- OrganiserTab: myEvents is now every event on the board for a
+  signed-in member (`profile ? events : []`). The server already
+  gates organiser actions by session only, with no organiser-name
+  check, so showing all events matches the server's access model.
+  Signed-out members still see no events. The picker still shows
+  when there is more than one event, and the default is the first
+  event in list order (the demo, id 1).
+- Empty-state copy updated to match: "No events on the board yet.
+  Create one from Discover and it appears here."
+- Door-mode line made accurate (one-line change): "The event has
+  not started on Tari yet, but the scan above still records the
+  check in in the app." The scan is an app-ledger check-in and
+  checkIn does not block on the epoch.
+
+Tests: 186/186 pass (180 + 6 new: 5 client source guards in
+client/src/organiser-events.test.ts, 1 server test in
+server/tests/core.test.ts proving DL3RYP1WZT checks in valid against
+event 1 and invalid against another event). Typecheck and build clean.
+
 ## On-chain buy: deposit the ticket bucket 2026-11-29 (web port only)
 
 Root cause, proven by the live transaction, not a guess: buy attempt
