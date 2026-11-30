@@ -43,7 +43,7 @@ Licence: MIT
 - [MAINNET TEMPLATE ADDRESS] — REMOVED. Mainnet settled out 2026-11-29, do not fill.
 - [MAINNET PUBLISH TX HASH] — REMOVED, see above.
 - [MAINNET COMPONENT ADDRESS] — REMOVED, see above.
-- [ANNOUNCEMENT LINK] — link to the Bluesky or Reddit or Medium post, to fill in after it is published. X alone does not count.
+- [ANNOUNCEMENT LINK] — DONE: https://www.youtube.com/watch?v=cOqPdUHpz0k (YouTube, RAV3Ñ NFT channel, published 2026-11-29 ~16:14 CST, Public, verified on the watch page).
 
 Nothing else in this draft is invented. The template IS published on Esmeralda (address and tx hash above, verified on the indexer 2026-11-24); the on-chain demo event component IS created on Esmeralda (address above, verified on the indexer 2026-11-25); the 500 tXTM burn claimed and 500 tTARI was sent to the Doorlist 1 Esmeralda wallet, leaving 496.914012 tTARI after the 3.086 tTARI publish fee. Still outstanding before posting: the Esmeralda create-event tx hash (unknown), the repo made public, the announcement link. Mainnet is settled out and its lines are removed from the posted reply. Email works on Render via Brevo (verified in a real inbox). Turso is wired live on Render.
 
@@ -85,7 +85,7 @@ On-chain demo buy transaction: f9394969d1ecb8e70ece3c03d1d18c716c93b1cbd45210046
 
 Live demo, proven end to end 29 Nov 2026: "Doorlist Live Demo - First Door", Sun 29 Nov 2pm PST / 4pm CST, online, 10 tickets at 10 TARI on-chain (full face price; the 25% wallet discount applies to app tickets, not on-chain Tari buys). Buy on Tari, QR door check in, proof of attendance collectible minted — demo checkedIn 1, door code DL3RYP1WZT, Valid.
 
-Announcement: [ANNOUNCEMENT LINK]
+Announcement: https://www.youtube.com/watch?v=cOqPdUHpz0k — published 2026-11-29 ~16:14 CST on the RAV3Ñ NFT channel (ravnnft@gmail.com), Public, title "Doorlist — private, mobile first event tickets on Tari Ootle", clean caption, no hyphens. Verified live on the public watch page (title + exact description).
 
 Tari payment address: 129izhTa1tpEdV96GHuLpyD4zCLDW8muaRNrg6WejJPqTqSH8zgAoZQda5wToWwr5eKoWaPLyKMVQAKZwv7BhMxeGX5
 
